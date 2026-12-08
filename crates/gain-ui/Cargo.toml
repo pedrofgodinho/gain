@@ -25,3 +25,7 @@ windows = { workspace = true, features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+resvg.workspace = true
+winresource.workspace = true

@@ -23,6 +23,7 @@ toml = "0.8"
 tray-icon = "0.21"
 windows = "0.61"
 windows-core = "0.61"
+winresource = "0.1"
 
 # Keep our own workspace crates fast to compile in dev while optimizing
 # software-rasterizer dependencies (`tiny-skia`, `cosmic-text`) so `cargo run` is smooth.
