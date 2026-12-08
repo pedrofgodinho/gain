@@ -1,0 +1,608 @@
+//! Application controller connecting [`gain_core`] rules to any [`AudioBackend`].
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gain_core::{
+    AudioBackend, AudioCommand, AudioEvent, AudioSession, DropPosition, GroupId, MatchReport,
+    MixerConfig, Rule, RuleDropTarget, RuleId, SessionId, back_calculate_rule_volume,
+};
+
+use crate::persistence::{ConfigStore, PersistenceError};
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Authoritative application controller owning mixer configuration, live session
+/// reconciliation, external volume back-calculation, and debounced persistence.
+pub struct MixerController<B: AudioBackend> {
+    config: MixerConfig,
+    backend: B,
+    report: MatchReport,
+    store: Option<ConfigStore>,
+}
+
+impl<B: AudioBackend> MixerController<B> {
+    /// Creates a new controller and immediately reconciles all currently active
+    /// audio sessions against `config`.
+    pub fn new(config: MixerConfig, backend: B, store: Option<ConfigStore>) -> Self {
+        let mut controller = Self {
+            config,
+            backend,
+            report: MatchReport::default(),
+            store,
+        };
+        controller.reconcile_sessions();
+        controller
+    }
+
+    /// Synchronizes master volume/mute from the backend's current hardware state
+    /// without marking the config dirty or sending commands back to Windows.
+    pub fn sync_master_from_backend(&mut self, volume: f32, muted: bool) {
+        self.config.master_volume = volume.clamp(0.0, 1.0);
+        self.config.master_muted = muted;
+    }
+
+    pub fn config(&self) -> &MixerConfig {
+        &self.config
+    }
+
+    pub fn report(&self) -> &MatchReport {
+        &self.report
+    }
+
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+
+    pub fn device_name(&self) -> &str {
+        self.backend.device_name()
+    }
+
+    pub fn sessions(&self) -> &[AudioSession] {
+        self.backend.sessions()
+    }
+
+    pub fn next_save_delay(&self) -> Option<Duration> {
+        self.store.as_ref().and_then(ConfigStore::next_flush_delay)
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.store.as_ref().is_some_and(ConfigStore::is_dirty)
+    }
+
+    pub fn flush_save_if_due(&mut self) -> Result<bool, PersistenceError> {
+        match &mut self.store {
+            Some(store) => store.flush_if_due(&self.config),
+            None => Ok(false),
+        }
+    }
+
+    pub fn flush_save_now(&mut self) -> Result<(), PersistenceError> {
+        match &mut self.store {
+            Some(store) => store.flush_now(&self.config),
+            None => Ok(()),
+        }
+    }
+
+    fn mark_dirty(&mut self) {
+        if let Some(store) = &mut self.store {
+            store.mark_dirty();
+        }
+    }
+
+    /// Drains all pending [`AudioEvent`]s from the backend, applying rule volumes
+    /// to newly created/updated sessions and reconciling external volume changes.
+    pub fn process_events(&mut self) -> Vec<AudioEvent> {
+        let events = self.backend.drain_events();
+        if events.is_empty() {
+            return events;
+        }
+
+        let mut needs_report_refresh = false;
+
+        for event in &events {
+            match event {
+                AudioEvent::DeviceChanged { .. } => {
+                    needs_report_refresh = true;
+                }
+                AudioEvent::MasterChanged { volume, muted } => {
+                    self.config.master_volume = volume.clamp(0.0, 1.0);
+                    self.config.master_muted = *muted;
+                }
+                AudioEvent::SessionCreated(session) | AudioEvent::SessionUpdated(session) => {
+                    self.apply_rule_to_session(session);
+                    needs_report_refresh = true;
+                }
+                AudioEvent::SessionRemoved(_) => {
+                    needs_report_refresh = true;
+                }
+                AudioEvent::ExternalVolumeChanged {
+                    session_id,
+                    volume,
+                    muted,
+                } => {
+                    self.reconcile_external_volume(*session_id, *volume, *muted);
+                    needs_report_refresh = true;
+                }
+            }
+        }
+
+        if needs_report_refresh {
+            self.report = self.config.match_all_sessions(self.backend.sessions());
+        }
+
+        events
+    }
+
+    fn apply_rule_to_session(&mut self, session: &AudioSession) {
+        let Some(eval) = self.config.match_session(session) else {
+            return;
+        };
+
+        let now = unix_now_secs();
+        if let Some(rule) = self.config.find_rule_mut(eval.rule_id) {
+            let should_update = rule
+                .last_seen
+                .map(|prev| now.saturating_sub(prev) >= 60)
+                .unwrap_or(true);
+            if should_update {
+                rule.last_seen = Some(now);
+                self.mark_dirty();
+            }
+        }
+
+        self.backend.send_command(AudioCommand::SetSessionVolume {
+            session_id: session.id,
+            volume: eval.effective.volume,
+        });
+        self.backend.send_command(AudioCommand::SetSessionMute {
+            session_id: session.id,
+            muted: eval.effective.muted,
+        });
+    }
+
+    fn reconcile_external_volume(&mut self, session_id: SessionId, actual_volume: f32, muted: bool) {
+        let eval = self
+            .report
+            .match_by_session
+            .get(&session_id)
+            .cloned()
+            .or_else(|| {
+                self.backend
+                    .sessions()
+                    .iter()
+                    .find(|s| s.id == session_id)
+                    .and_then(|s| self.config.match_session(s))
+            });
+
+        let Some(eval) = eval else {
+            return;
+        };
+
+        let new_rule_volume =
+            back_calculate_rule_volume(actual_volume, eval.group_volume, eval.rule_volume);
+        let group_muted = eval.group_muted.unwrap_or(false);
+
+        let mut changed = false;
+        if let Some(rule) = self.config.find_rule_mut(eval.rule_id) {
+            if (rule.volume - new_rule_volume).abs() > 1e-4 {
+                rule.volume = new_rule_volume;
+                changed = true;
+            }
+            if !group_muted && rule.muted != muted {
+                rule.muted = muted;
+                changed = true;
+            }
+        }
+
+        if !changed {
+            return;
+        }
+
+        self.mark_dirty();
+        self.report = self.config.match_all_sessions(self.backend.sessions());
+
+        // Sync any sibling sessions matched by the same rule so they stay consistent.
+        if let Some(updated_eval) = self.report.evaluated_by_rule.get(&eval.rule_id).cloned()
+            && let Some(siblings) = self.report.sessions_by_rule.get(&eval.rule_id).cloned()
+        {
+            for sibling_id in siblings {
+                if sibling_id == session_id {
+                    continue;
+                }
+                self.backend.send_command(AudioCommand::SetSessionVolume {
+                    session_id: sibling_id,
+                    volume: updated_eval.effective.volume,
+                });
+                self.backend.send_command(AudioCommand::SetSessionMute {
+                    session_id: sibling_id,
+                    muted: updated_eval.effective.muted,
+                });
+            }
+        }
+    }
+
+    /// Re-evaluates all active audio sessions against `config`, updates `last_seen`,
+    /// and enforces effective volume and mute states on the backend.
+    pub fn reconcile_sessions(&mut self) {
+        let report = self.config.match_all_sessions(self.backend.sessions());
+        let now = unix_now_secs();
+        let mut last_seen_changed = false;
+
+        for (&rule_id, sessions) in &report.sessions_by_rule {
+            if !sessions.is_empty()
+                && let Some(rule) = self.config.find_rule_mut(rule_id)
+            {
+                let should_update = rule
+                    .last_seen
+                    .map(|prev| now.saturating_sub(prev) >= 60)
+                    .unwrap_or(true);
+                if should_update {
+                    rule.last_seen = Some(now);
+                    last_seen_changed = true;
+                }
+            }
+        }
+
+        for (&session_id, eval) in &report.match_by_session {
+            self.backend.send_command(AudioCommand::SetSessionVolume {
+                session_id,
+                volume: eval.effective.volume,
+            });
+            self.backend.send_command(AudioCommand::SetSessionMute {
+                session_id,
+                muted: eval.effective.muted,
+            });
+        }
+
+        self.report = report;
+        if last_seen_changed {
+            self.mark_dirty();
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // High-level mixer mutations
+    // -------------------------------------------------------------------------
+
+    pub fn set_master_volume(&mut self, volume: f32) {
+        let v = volume.clamp(0.0, 1.0);
+        self.config.master_volume = v;
+        if self.config.master_muted && v > 0.0 {
+            self.config.master_muted = false;
+            self.backend.send_command(AudioCommand::SetMasterMute(false));
+        }
+        self.backend.send_command(AudioCommand::SetMasterVolume(v));
+    }
+
+    pub fn toggle_master_mute(&mut self) {
+        self.config.master_muted = !self.config.master_muted;
+        self.backend
+            .send_command(AudioCommand::SetMasterMute(self.config.master_muted));
+    }
+
+    pub fn set_group_volume(&mut self, group_id: GroupId, volume: f32) {
+        let v = volume.clamp(0.0, 1.0);
+        if let Some(group) = self.config.find_group_mut(group_id) {
+            group.volume = v;
+            if group.muted && v > 0.0 {
+                group.muted = false;
+            }
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+    }
+
+    pub fn toggle_group_mute(&mut self, group_id: GroupId) {
+        if let Some(group) = self.config.find_group_mut(group_id) {
+            group.muted = !group.muted;
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+    }
+
+    pub fn toggle_group_collapse(&mut self, group_id: GroupId) {
+        if let Some(group) = self.config.find_group_mut(group_id) {
+            group.collapsed = !group.collapsed;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_rule_volume(&mut self, rule_id: RuleId, volume: f32) {
+        let v = volume.clamp(0.0, 1.0);
+        if let Some(rule) = self.config.find_rule_mut(rule_id) {
+            rule.volume = v;
+            if rule.muted && v > 0.0 {
+                rule.muted = false;
+            }
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+    }
+
+    pub fn toggle_rule_mute(&mut self, rule_id: RuleId) {
+        if let Some(rule) = self.config.find_rule_mut(rule_id) {
+            rule.muted = !rule.muted;
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+    }
+
+    pub fn add_group(&mut self, name: impl Into<String>) -> GroupId {
+        let id = self.config.add_group(name);
+        self.mark_dirty();
+        self.reconcile_sessions();
+        id
+    }
+
+    pub fn upsert_rule(&mut self, rule: Rule, target_group: Option<GroupId>) {
+        self.config.upsert_rule(rule, target_group);
+        self.mark_dirty();
+        self.reconcile_sessions();
+    }
+
+    pub fn remove_rule(&mut self, rule_id: RuleId) -> Option<Rule> {
+        let removed = self.config.remove_rule(rule_id);
+        if removed.is_some() {
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+        removed
+    }
+
+    pub fn move_rule(&mut self, rule_id: RuleId, target: RuleDropTarget) -> bool {
+        let moved = self.config.move_rule(rule_id, target);
+        if moved {
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+        moved
+    }
+
+    pub fn move_group_around_group(
+        &mut self,
+        group_id: GroupId,
+        target_group_id: GroupId,
+        pos: DropPosition,
+    ) -> bool {
+        let moved = self
+            .config
+            .move_group_around_group(group_id, target_group_id, pos);
+        if moved {
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+        moved
+    }
+
+    pub fn move_group_around_rule(
+        &mut self,
+        group_id: GroupId,
+        target_rule_id: RuleId,
+        pos: DropPosition,
+    ) -> bool {
+        let moved = self
+            .config
+            .move_group_around_rule(group_id, target_rule_id, pos);
+        if moved {
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+        moved
+    }
+}
+
+impl<B: AudioBackend> Drop for MixerController<B> {
+    fn drop(&mut self) {
+        let _ = self.flush_save_now();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gain_core::{Group, MixerItem};
+
+    /// Minimal controllable fake backend for testing event reconciliation.
+    struct TestBackend {
+        device: String,
+        sessions: Vec<AudioSession>,
+        pending_events: Vec<AudioEvent>,
+        sent_commands: Vec<AudioCommand>,
+    }
+
+    impl TestBackend {
+        fn new(sessions: Vec<AudioSession>) -> Self {
+            Self {
+                device: "Test Headphones".into(),
+                sessions,
+                pending_events: Vec::new(),
+                sent_commands: Vec::new(),
+            }
+        }
+
+        fn push_event(&mut self, evt: AudioEvent) {
+            match &evt {
+                AudioEvent::SessionCreated(s) => self.sessions.push(s.clone()),
+                AudioEvent::SessionRemoved(id) => self.sessions.retain(|s| s.id != *id),
+                AudioEvent::ExternalVolumeChanged {
+                    session_id,
+                    volume,
+                    muted,
+                } => {
+                    if let Some(s) = self.sessions.iter_mut().find(|s| s.id == *session_id) {
+                        s.volume = *volume;
+                        s.muted = *muted;
+                    }
+                }
+                _ => {}
+            }
+            self.pending_events.push(evt);
+        }
+    }
+
+    impl AudioBackend for TestBackend {
+        fn device_name(&self) -> &str {
+            &self.device
+        }
+
+        fn sessions(&self) -> &[AudioSession] {
+            &self.sessions
+        }
+
+        fn send_command(&mut self, cmd: AudioCommand) {
+            if let AudioCommand::SetSessionVolume { session_id, volume } = &cmd
+                && let Some(s) = self.sessions.iter_mut().find(|s| s.id == *session_id)
+            {
+                s.volume = *volume;
+            }
+            if let AudioCommand::SetSessionMute { session_id, muted } = &cmd
+                && let Some(s) = self.sessions.iter_mut().find(|s| s.id == *session_id)
+            {
+                s.muted = *muted;
+            }
+            self.sent_commands.push(cmd);
+        }
+
+        fn drain_events(&mut self) -> Vec<AudioEvent> {
+            std::mem::take(&mut self.pending_events)
+        }
+    }
+
+    #[test]
+    fn session_created_applies_effective_volume_and_updates_last_seen() {
+        let config = MixerConfig {
+            master_volume: 1.0,
+            master_muted: false,
+            items: vec![MixerItem::Group(Group::new(
+                GroupId(1),
+                "Games",
+                0.5,
+                vec![Rule::new(RuleId(1), "Minecraft", "javaw.exe", "Minecraft", 0.5)],
+            ))],
+        };
+
+        let mut controller = MixerController::new(config, TestBackend::new(vec![]), None);
+        assert!(controller.config().find_rule(RuleId(1)).unwrap().0.last_seen.is_none());
+
+        controller
+            .backend_mut()
+            .push_event(AudioEvent::SessionCreated(AudioSession {
+                id: SessionId(10),
+                pid: 4242,
+                exe: "javaw.exe".into(),
+                title: "Minecraft 1.21".into(),
+                volume: 1.0,
+                muted: false,
+            }));
+
+        controller.process_events();
+
+        let (rule, _) = controller.config().find_rule(RuleId(1)).unwrap();
+        assert!(rule.last_seen.is_some());
+        let session = &controller.sessions()[0];
+        assert!((session.volume - 0.25).abs() < 1e-4);
+        assert!(!session.muted);
+    }
+
+    #[test]
+    fn external_volume_change_back_calculates_and_syncs_siblings() {
+        let config = MixerConfig {
+            master_volume: 1.0,
+            master_muted: false,
+            items: vec![MixerItem::Group(Group::new(
+                GroupId(1),
+                "Games",
+                0.5,
+                vec![Rule::new(RuleId(1), "Chrome", "chrome.exe", "", 0.6)],
+            ))],
+        };
+
+        let sessions = vec![
+            AudioSession {
+                id: SessionId(1),
+                pid: 100,
+                exe: "chrome.exe".into(),
+                title: "Tab 1".into(),
+                volume: 0.3,
+                muted: false,
+            },
+            AudioSession {
+                id: SessionId(2),
+                pid: 101,
+                exe: "chrome.exe".into(),
+                title: "Tab 2".into(),
+                volume: 0.3,
+                muted: false,
+            },
+        ];
+
+        let mut controller = MixerController::new(config, TestBackend::new(sessions), None);
+        controller.backend_mut().sent_commands.clear();
+
+        // External mixer sets Session 1 to 40%. With Games group at 50%,
+        // rule.volume should back-calculate to 80% (0.40 / 0.50 = 0.80)
+        // and sibling Session 2 should be synced to 40%.
+        controller
+            .backend_mut()
+            .push_event(AudioEvent::ExternalVolumeChanged {
+                session_id: SessionId(1),
+                volume: 0.4,
+                muted: false,
+            });
+        controller.process_events();
+
+        let (rule, _) = controller.config().find_rule(RuleId(1)).unwrap();
+        assert!((rule.volume - 0.8).abs() < 1e-4);
+        let sibling = controller
+            .sessions()
+            .iter()
+            .find(|s| s.id == SessionId(2))
+            .unwrap();
+        assert!((sibling.volume - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn external_volume_change_preserves_rule_volume_when_group_is_zero() {
+        let config = MixerConfig {
+            master_volume: 1.0,
+            master_muted: false,
+            items: vec![MixerItem::Group(Group::new(
+                GroupId(1),
+                "Games",
+                0.0,
+                vec![Rule::new(RuleId(1), "Minecraft", "javaw.exe", "", 0.65)],
+            ))],
+        };
+
+        let sessions = vec![AudioSession {
+            id: SessionId(1),
+            pid: 100,
+            exe: "javaw.exe".into(),
+            title: "Minecraft".into(),
+            volume: 0.0,
+            muted: false,
+        }];
+
+        let mut controller = MixerController::new(config, TestBackend::new(sessions), None);
+        controller
+            .backend_mut()
+            .push_event(AudioEvent::ExternalVolumeChanged {
+                session_id: SessionId(1),
+                volume: 0.5,
+                muted: false,
+            });
+        controller.process_events();
+
+        let (rule, _) = controller.config().find_rule(RuleId(1)).unwrap();
+        assert!((rule.volume - 0.65).abs() < 1e-4);
+    }
+}

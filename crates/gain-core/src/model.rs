@@ -3,10 +3,13 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 use crate::matcher::{compute_effective_volume, rule_matches_session};
 
 /// Stable unique identifier for a [`Rule`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct RuleId(pub u64);
 
 impl fmt::Display for RuleId {
@@ -16,7 +19,8 @@ impl fmt::Display for RuleId {
 }
 
 /// Stable unique identifier for a [`Group`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct GroupId(pub u64);
 
 impl fmt::Display for GroupId {
@@ -26,7 +30,8 @@ impl fmt::Display for GroupId {
 }
 
 /// Runtime identifier for an active audio session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct SessionId(pub u64);
 
 impl fmt::Display for SessionId {
@@ -36,7 +41,7 @@ impl fmt::Display for SessionId {
 }
 
 /// An active audio session reported by an [`crate::AudioBackend`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioSession {
     pub id: SessionId,
     pub pid: u32,
@@ -58,7 +63,7 @@ impl AudioSession {
 }
 
 /// Computed output volume and mute state applied to Windows WASAPI.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EffectiveVolume {
     pub volume: f32,
     pub muted: bool,
@@ -75,21 +80,30 @@ impl EffectiveVolume {
     }
 }
 
+fn default_volume() -> f32 {
+    1.0
+}
+
 /// A rule that matches audio sessions by executable pattern and/or window title.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
     pub id: RuleId,
     pub name: String,
     /// Case-insensitive wildcard pattern (e.g. `javaw.exe`, `*steamapps*`).
     /// Empty or `*` matches any executable.
+    #[serde(default)]
     pub exe_pattern: String,
     /// Case-insensitive substring matched against the window title.
     /// Empty matches any title.
+    #[serde(default)]
     pub title_contains: String,
     /// Rule's own volume in `0.0..=1.0`.
+    #[serde(default = "default_volume")]
     pub volume: f32,
+    #[serde(default)]
     pub muted: bool,
     /// Unix timestamp (seconds) when this rule last matched a live session.
+    #[serde(default)]
     pub last_seen: Option<u64>,
 }
 
@@ -153,14 +167,18 @@ impl Rule {
 }
 
 /// A multiplicative volume group containing an ordered list of rules.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Group {
     pub id: GroupId,
     pub name: String,
     /// Group multiplier in `0.0..=1.0`.
+    #[serde(default = "default_volume")]
     pub volume: f32,
+    #[serde(default)]
     pub muted: bool,
+    #[serde(default)]
     pub collapsed: bool,
+    #[serde(default)]
     pub rules: Vec<Rule>,
 }
 
@@ -182,7 +200,8 @@ impl Group {
 }
 
 /// Top-level entry in the priority-ordered mixer list.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MixerItem {
     Group(Group),
     Rule(Rule),
@@ -233,10 +252,13 @@ pub enum RuleDropTarget {
 }
 
 /// Top-level mixer configuration owning master state and priority-ordered items.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MixerConfig {
+    #[serde(default = "default_volume")]
     pub master_volume: f32,
+    #[serde(default)]
     pub master_muted: bool,
+    #[serde(default)]
     pub items: Vec<MixerItem>,
 }
 
