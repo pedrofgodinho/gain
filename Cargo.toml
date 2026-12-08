@@ -17,6 +17,8 @@ gain-core = { path = "crates/gain-core" }
 gain-audio-win = { path = "crates/gain-audio-win" }
 gain-app = { path = "crates/gain-app" }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "advanced", "thread-pool"] }
+windows = "0.61"
+windows-core = "0.61"
 
 # Keep our own workspace crates fast to compile in dev while optimizing
 # software-rasterizer dependencies (`tiny-skia`, `cosmic-text`) so `cargo run` is smooth.
