@@ -17,8 +17,10 @@ gain-core = { path = "crates/gain-core" }
 gain-audio-win = { path = "crates/gain-audio-win" }
 gain-app = { path = "crates/gain-app" }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "advanced", "thread-pool"] }
+resvg = { version = "0.45", default-features = false }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+tray-icon = "0.21"
 windows = "0.61"
 windows-core = "0.61"
 

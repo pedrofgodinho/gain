@@ -1,15 +1,36 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod theme;
+mod tray;
 mod widgets;
 
-use app::GainApp;
-use iced::Size;
+use app::{GainApp, LaunchOptions};
+
+fn parse_launch_options() -> LaunchOptions {
+    let mut mock = false;
+    let mut start_minimized = false;
+
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--mock" => mock = true,
+            "--minimized" | "--tray" => start_minimized = true,
+            _ => {}
+        }
+    }
+
+    LaunchOptions {
+        mock,
+        start_minimized,
+    }
+}
 
 fn main() -> iced::Result {
-    iced::application(GainApp::boot, GainApp::update, GainApp::view)
+    let opts = parse_launch_options();
+
+    iced::daemon(move || GainApp::boot(opts), GainApp::update, GainApp::view)
         .title(GainApp::title)
         .theme(GainApp::theme)
         .subscription(GainApp::subscription)
-        .window_size(Size::new(680.0, 700.0))
         .run()
 }

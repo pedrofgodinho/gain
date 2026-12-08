@@ -2,24 +2,128 @@
 
 use std::collections::HashSet;
 use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
+use std::thread;
 
+use gain_app::{ConfigStore, MixerController, default_config_path, load_or_default};
+use gain_audio_win::WindowsAudioBackend;
 use gain_core::{
-    AudioBackend, AudioCommand, DropPosition, EvaluatedRule, Group, GroupId, MatchReport,
-    MixerConfig, MixerItem, MockAudioBackend, Rule, RuleDropTarget, RuleId, SessionId,
+    AudioBackend, AudioCommand, AudioEvent, AudioSession, DropPosition, EvaluatedRule, Group,
+    GroupId, MatchReport, MixerItem, MockAudioBackend, Rule, RuleDropTarget, RuleId, SessionId,
     sample_mixer_config,
 };
 use iced::alignment::{Horizontal, Vertical};
+use iced::futures::channel::mpsc as futures_mpsc;
+use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
     Column, Row, Space, button, column, container, pick_list, row, scrollable, stack, text,
     text_input, tooltip,
 };
 use iced::{
-    Alignment, Element, Event, Font, Length, Point, Subscription, Task, Theme, Vector, event, mouse,
+    Alignment, Element, Event, Font, Length, Point, Size, Subscription, Task, Theme, Vector, event,
+    mouse, stream, window,
 };
 
 use crate::theme;
+use crate::tray::{TrayAction, TrayHandle, window_icon};
 use crate::widgets::{drag_handle, drop_zone, dual_slider, floating};
+
+/// Launch configuration parsed from CLI flags.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LaunchOptions {
+    pub mock: bool,
+    pub start_minimized: bool,
+}
+
+/// Runtime audio backend selector (live Windows WASAPI or simulated mock backend).
+pub enum ActiveBackend {
+    Windows(WindowsAudioBackend),
+    Mock(MockAudioBackend),
+}
+
+impl ActiveBackend {
+    pub fn is_mock(&self) -> bool {
+        matches!(self, Self::Mock(_))
+    }
+
+    pub fn simulate_launch(&mut self, exe: String, title: String) {
+        if let Self::Mock(mock) = self {
+            mock.simulate_launch(exe, title);
+        }
+    }
+
+    pub fn close_session(&mut self, id: SessionId) {
+        if let Self::Mock(mock) = self {
+            mock.close_session(id);
+        }
+    }
+}
+
+impl AudioBackend for ActiveBackend {
+    fn device_name(&self) -> &str {
+        match self {
+            Self::Windows(b) => b.device_name(),
+            Self::Mock(b) => b.device_name(),
+        }
+    }
+
+    fn sessions(&self) -> &[AudioSession] {
+        match self {
+            Self::Windows(b) => b.sessions(),
+            Self::Mock(b) => b.sessions(),
+        }
+    }
+
+    fn send_command(&mut self, cmd: AudioCommand) {
+        match self {
+            Self::Windows(b) => b.send_command(cmd),
+            Self::Mock(b) => b.send_command(cmd),
+        }
+    }
+
+    fn drain_events(&mut self) -> Vec<AudioEvent> {
+        match self {
+            Self::Windows(b) => b.drain_events(),
+            Self::Mock(b) => b.drain_events(),
+        }
+    }
+}
+
+/// Hashable holder passing our one-shot async event receiver into `Subscription::run_with`.
+#[derive(Clone)]
+struct EventStreamHolder(Arc<Mutex<Option<futures_mpsc::UnboundedReceiver<Message>>>>);
+
+impl Hash for EventStreamHolder {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Stable subscription identity for the lifetime of the daemon.
+        0x6761_696e_7569_u64.hash(state);
+    }
+}
+
+fn event_stream(holder: &EventStreamHolder) -> impl Stream<Item = Message> + use<> {
+    let rx = holder.0.lock().ok().and_then(|mut g| g.take());
+    stream::channel(32, move |mut output: futures_mpsc::Sender<Message>| async move {
+        let Some(mut rx) = rx else {
+            std::future::pending::<()>().await;
+            return;
+        };
+        while let Some(msg) = rx.next().await {
+            let _ = output.send(msg).await;
+        }
+    })
+}
+
+fn main_window_settings() -> window::Settings {
+    window::Settings {
+        size: Size::new(680.0, 700.0),
+        min_size: Some(Size::new(560.0, 460.0)),
+        exit_on_close_request: false,
+        icon: window_icon(),
+        ..window::Settings::default()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -140,12 +244,22 @@ pub enum Message {
     SimTitleChanged(String),
     LaunchSimulatedSession,
     CloseSession(SessionId),
+
+    // Daemon, backend, tray, and debounced persistence events
+    BackendEvent,
+    FlushConfigSave,
+    CloseRequested(window::Id),
+    TrayOpen,
+    TrayQuit,
 }
 
 pub struct GainApp {
-    config: MixerConfig,
-    backend: MockAudioBackend,
-    report: MatchReport,
+    controller: MixerController<ActiveBackend>,
+    main_window: Option<window::Id>,
+    ui_tx: futures_mpsc::UnboundedSender<Message>,
+    ui_rx_holder: EventStreamHolder,
+    _tray: Option<TrayHandle>,
+    save_timer_armed: bool,
     active_tab: Tab,
     filter_mode: FilterMode,
     search: String,
@@ -156,11 +270,67 @@ pub struct GainApp {
 }
 
 impl GainApp {
-    pub fn boot() -> (Self, Task<Message>) {
+    pub fn boot(opts: LaunchOptions) -> (Self, Task<Message>) {
+        let (ui_tx, ui_rx) = futures_mpsc::unbounded::<Message>();
+
+        let controller = if opts.mock {
+            let mut ctrl = MixerController::new(
+                sample_mixer_config(),
+                ActiveBackend::Mock(MockAudioBackend::with_sample_sessions()),
+                None,
+            );
+            ctrl.set_master_volume(ctrl.config().master_volume);
+            ctrl
+        } else {
+            let config_path = default_config_path();
+            let config = load_or_default(&config_path);
+            let store = ConfigStore::new(config_path);
+
+            let wake_tx = ui_tx.clone();
+            let notifier = Arc::new(move || {
+                let _ = wake_tx.unbounded_send(Message::BackendEvent);
+            });
+
+            match WindowsAudioBackend::new_with_notifier(Some(notifier)) {
+                Ok(win_backend) => {
+                    let master_vol = win_backend.master_volume();
+                    let master_muted = win_backend.master_muted();
+                    let mut ctrl = MixerController::new(
+                        config,
+                        ActiveBackend::Windows(win_backend),
+                        Some(store),
+                    );
+                    ctrl.sync_master_from_backend(master_vol, master_muted);
+                    ctrl
+                }
+                Err(err) => {
+                    eprintln!("gain: failed to initialize Windows WASAPI backend ({err}); falling back to mock backend");
+                    MixerController::new(
+                        sample_mixer_config(),
+                        ActiveBackend::Mock(MockAudioBackend::with_sample_sessions()),
+                        None,
+                    )
+                }
+            }
+        };
+
+        let tray_tx = ui_tx.clone();
+        let tray = TrayHandle::spawn(move |action| match action {
+            TrayAction::Open => {
+                let _ = tray_tx.unbounded_send(Message::TrayOpen);
+            }
+            TrayAction::Quit => {
+                let _ = tray_tx.unbounded_send(Message::TrayQuit);
+            }
+        });
+
         let mut app = Self {
-            config: sample_mixer_config(),
-            backend: MockAudioBackend::with_sample_sessions(),
-            report: MatchReport::default(),
+            controller,
+            main_window: None,
+            ui_tx,
+            ui_rx_holder: EventStreamHolder(Arc::new(Mutex::new(Some(ui_rx)))),
+            _tray: tray,
+            save_timer_armed: false,
             active_tab: Tab::Mixer,
             filter_mode: FilterMode::Smart,
             search: String::new(),
@@ -169,21 +339,38 @@ impl GainApp {
             drop_target: None,
             modal: None,
         };
-        app.reconcile_backend();
-        (app, Task::none())
+
+        app.arm_save_timer_if_dirty();
+
+        let open_task = if opts.start_minimized {
+            Task::none()
+        } else {
+            app.open_or_focus_window()
+        };
+
+        (app, open_task)
     }
 
-    pub fn title(&self) -> String {
-        "GainMixer".to_string()
+    pub fn title(&self, _window: window::Id) -> String {
+        if self.controller.backend().is_mock() {
+            "GainMixer (Mock)".to_string()
+        } else {
+            "GainMixer".to_string()
+        }
     }
 
-    pub fn theme(&self) -> Theme {
+    pub fn theme(&self, _window: window::Id) -> Theme {
         Theme::Dark
     }
 
     pub fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            window::close_requests().map(Message::CloseRequested),
+            Subscription::run_with(self.ui_rx_holder.clone(), event_stream),
+        ];
+
         if self.drag_state.is_some() {
-            return event::listen_with(|evt, _status, _id| match evt {
+            subs.push(event::listen_with(|evt, _status, _id| match evt {
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                     Some(Message::DragEnd)
                 }
@@ -192,38 +379,44 @@ impl GainApp {
                     ..
                 }) => Some(Message::DragCancel),
                 _ => None,
-            });
-        }
-        if self.modal.is_some() {
-            return event::listen_with(|evt, _status, _id| match evt {
+            }));
+        } else if self.modal.is_some() {
+            subs.push(event::listen_with(|evt, _status, _id| match evt {
                 Event::Keyboard(keyboard::Event::KeyPressed {
                     key: Key::Named(Named::Escape),
                     ..
                 }) => Some(Message::DragCancel),
                 _ => None,
-            });
+            }));
         }
-        Subscription::none()
+
+        Subscription::batch(subs)
     }
 
-    fn reconcile_backend(&mut self) {
-        self.backend
-            .send_command(AudioCommand::SetMasterVolume(self.config.master_volume));
-        self.backend
-            .send_command(AudioCommand::SetMasterMute(self.config.master_muted));
-
-        let report = self.config.match_all_sessions(self.backend.sessions());
-        for (&session_id, eval) in &report.match_by_session {
-            self.backend.send_command(AudioCommand::SetSessionVolume {
-                session_id,
-                volume: eval.effective.volume,
-            });
-            self.backend.send_command(AudioCommand::SetSessionMute {
-                session_id,
-                muted: eval.effective.muted,
-            });
+    fn open_or_focus_window(&mut self) -> Task<Message> {
+        if let Some(id) = self.main_window {
+            Task::batch([window::minimize(id, false), window::gain_focus(id)])
+        } else {
+            let (id, task) = window::open(main_window_settings());
+            self.main_window = Some(id);
+            task.discard()
         }
-        self.report = report;
+    }
+
+    fn arm_save_timer_if_dirty(&mut self) {
+        if self.save_timer_armed {
+            return;
+        }
+        let Some(delay) = self.controller.next_save_delay() else {
+            return;
+        };
+        self.save_timer_armed = true;
+        let tx = self.ui_tx.clone();
+        let sleep_for = delay + std::time::Duration::from_millis(25);
+        thread::spawn(move || {
+            thread::sleep(sleep_for);
+            let _ = tx.unbounded_send(Message::FlushConfigSave);
+        });
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -241,35 +434,22 @@ impl GainApp {
                 self.search.clear();
             }
             Message::MasterVolumeChanged(v) => {
-                self.config.master_volume = v.clamp(0.0, 1.0);
-                if self.config.master_muted && v > 0.0 {
-                    self.config.master_muted = false;
-                }
-                self.reconcile_backend();
+                self.controller.set_master_volume(v);
             }
             Message::ToggleMasterMute => {
-                self.config.master_muted = !self.config.master_muted;
-                self.reconcile_backend();
+                self.controller.toggle_master_mute();
             }
             Message::GroupVolumeChanged(gid, v) => {
-                if let Some(group) = self.config.find_group_mut(gid) {
-                    group.volume = v.clamp(0.0, 1.0);
-                    if group.muted && v > 0.0 {
-                        group.muted = false;
-                    }
-                }
-                self.reconcile_backend();
+                self.controller.set_group_volume(gid, v);
+                self.arm_save_timer_if_dirty();
             }
             Message::ToggleGroupMute(gid) => {
-                if let Some(group) = self.config.find_group_mut(gid) {
-                    group.muted = !group.muted;
-                }
-                self.reconcile_backend();
+                self.controller.toggle_group_mute(gid);
+                self.arm_save_timer_if_dirty();
             }
             Message::ToggleGroupCollapse(gid) => {
-                if let Some(group) = self.config.find_group_mut(gid) {
-                    group.collapsed = !group.collapsed;
-                }
+                self.controller.toggle_group_collapse(gid);
+                self.arm_save_timer_if_dirty();
             }
             Message::ToggleInactiveFold(gid) => {
                 if !self.expanded_inactive_groups.remove(&gid) {
@@ -277,19 +457,12 @@ impl GainApp {
                 }
             }
             Message::RuleVolumeChanged(rid, v) => {
-                if let Some(rule) = self.config.find_rule_mut(rid) {
-                    rule.volume = v.clamp(0.0, 1.0);
-                    if rule.muted && v > 0.0 {
-                        rule.muted = false;
-                    }
-                }
-                self.reconcile_backend();
+                self.controller.set_rule_volume(rid, v);
+                self.arm_save_timer_if_dirty();
             }
             Message::ToggleRuleMute(rid) => {
-                if let Some(rule) = self.config.find_rule_mut(rid) {
-                    rule.muted = !rule.muted;
-                }
-                self.reconcile_backend();
+                self.controller.toggle_rule_mute(rid);
+                self.arm_save_timer_if_dirty();
             }
             Message::DragStart {
                 payload,
@@ -365,20 +538,24 @@ impl GainApp {
                 {
                     let changed = match (drag.payload, target) {
                         (DragPayload::Rule(rid), ActiveDropTarget::Rule(drop_target)) => {
-                            self.config.move_rule(rid, drop_target)
+                            self.controller.move_rule(rid, drop_target)
                         }
                         (
                             DragPayload::Group(gid),
                             ActiveDropTarget::GroupAroundGroup(target_gid, pos),
-                        ) => self.config.move_group_around_group(gid, target_gid, pos),
+                        ) => self
+                            .controller
+                            .move_group_around_group(gid, target_gid, pos),
                         (
                             DragPayload::Group(gid),
                             ActiveDropTarget::GroupAroundRule(target_rid, pos),
-                        ) => self.config.move_group_around_rule(gid, target_rid, pos),
+                        ) => self
+                            .controller
+                            .move_group_around_rule(gid, target_rid, pos),
                         _ => false,
                     };
                     if changed {
-                        self.reconcile_backend();
+                        self.arm_save_timer_if_dirty();
                     }
                 } else {
                     self.drag_state = None;
@@ -403,7 +580,7 @@ impl GainApp {
                 });
             }
             Message::OpenEditRuleModal(rid) => {
-                if let Some((rule, group_id)) = self.config.find_rule(rid) {
+                if let Some((rule, group_id)) = self.controller.config().find_rule(rid) {
                     self.modal = Some(ModalState::RuleEditor {
                         editing_id: Some(rule.id),
                         name: rule.name.clone(),
@@ -414,19 +591,20 @@ impl GainApp {
                 }
             }
             Message::PromoteSession(sid) => {
-                if let Some(session) = self.backend.sessions().iter().find(|s| s.id == sid) {
-                    let clean_name = session
+                if let Some(session) = self.controller.sessions().iter().find(|s| s.id == sid) {
+                    let exe_name = session
                         .exe
                         .rsplit(['\\', '/'])
                         .next()
-                        .unwrap_or(&session.exe)
+                        .unwrap_or(&session.exe);
+                    let clean_name = exe_name
                         .trim_end_matches(".exe")
                         .trim_end_matches(".EXE")
                         .to_string();
                     self.modal = Some(ModalState::RuleEditor {
                         editing_id: None,
                         name: clean_name,
-                        exe_pattern: session.exe.clone(),
+                        exe_pattern: exe_name.to_string(),
                         title_contains: String::new(),
                         group_id: None,
                     });
@@ -480,13 +658,13 @@ impl GainApp {
                         return Task::none();
                     }
                     let (id, volume, muted, last_seen) = if let Some(eid) = editing_id {
-                        if let Some((existing, _)) = self.config.find_rule(eid) {
+                        if let Some((existing, _)) = self.controller.config().find_rule(eid) {
                             (eid, existing.volume, existing.muted, existing.last_seen)
                         } else {
                             (eid, 0.80, false, None)
                         }
                     } else {
-                        (self.config.next_rule_id(), 0.80, false, None)
+                        (self.controller.config().next_rule_id(), 0.80, false, None)
                     };
                     let rule = Rule {
                         id,
@@ -497,9 +675,9 @@ impl GainApp {
                         muted,
                         last_seen,
                     };
-                    self.config.upsert_rule(rule, group_id);
+                    self.controller.upsert_rule(rule, group_id);
                     self.modal = None;
-                    self.reconcile_backend();
+                    let _ = self.controller.flush_save_now();
                 }
             }
             Message::DeleteRule => {
@@ -508,9 +686,9 @@ impl GainApp {
                     ..
                 }) = self.modal
                 {
-                    self.config.remove_rule(eid);
+                    self.controller.remove_rule(eid);
                     self.modal = None;
-                    self.reconcile_backend();
+                    let _ = self.controller.flush_save_now();
                 }
             }
             Message::GroupNameChanged(v) => {
@@ -522,9 +700,9 @@ impl GainApp {
                 if let Some(ModalState::GroupEditor { name }) = self.modal.clone() {
                     let trimmed = name.trim();
                     if !trimmed.is_empty() {
-                        self.config.add_group(trimmed);
+                        self.controller.add_group(trimmed);
                         self.modal = None;
-                        self.reconcile_backend();
+                        let _ = self.controller.flush_save_now();
                     }
                 }
             }
@@ -542,26 +720,58 @@ impl GainApp {
                 if let Some(ModalState::SimulateLaunch { exe, title }) = self.modal.clone() {
                     let exe_trimmed = exe.trim();
                     if !exe_trimmed.is_empty() {
-                        self.backend
+                        self.controller
+                            .backend_mut()
                             .simulate_launch(exe_trimmed.to_string(), title.trim().to_string());
                         self.modal = None;
-                        self.reconcile_backend();
+                        self.controller.process_events();
+                        self.controller.reconcile_sessions();
                     }
                 }
             }
             Message::CloseSession(sid) => {
-                self.backend.close_session(sid);
-                self.reconcile_backend();
+                self.controller.backend_mut().close_session(sid);
+                self.controller.process_events();
+                self.controller.reconcile_sessions();
+            }
+            Message::BackendEvent => {
+                self.controller.process_events();
+                self.arm_save_timer_if_dirty();
+            }
+            Message::FlushConfigSave => {
+                self.save_timer_armed = false;
+                let _ = self.controller.flush_save_if_due();
+                self.arm_save_timer_if_dirty();
+            }
+            Message::CloseRequested(id) => {
+                let _ = self.controller.flush_save_now();
+                if self.main_window == Some(id) {
+                    self.main_window = None;
+                    self.drag_state = None;
+                    self.drop_target = None;
+                    self.modal = None;
+                }
+                return window::close(id);
+            }
+            Message::TrayOpen => {
+                return self.open_or_focus_window();
+            }
+            Message::TrayQuit => {
+                let _ = self.controller.flush_save_now();
+                // Drop tray handle immediately so the taskbar icon disappears right away.
+                self._tray.take();
+                return iced::exit();
             }
         }
         Task::none()
     }
 
-    pub fn view(&self) -> Element<'_, Message> {
+    pub fn view(&self, _window: window::Id) -> Element<'_, Message> {
         let header = self.view_header();
+        let report = self.controller.report();
         let body: Element<'_, Message> = match self.active_tab {
-            Tab::Mixer => self.view_mixer(&self.report),
-            Tab::LiveSessions => self.view_sessions(&self.report),
+            Tab::Mixer => self.view_mixer(report),
+            Tab::LiveSessions => self.view_sessions(report),
         };
 
         let main_layout = container(
@@ -590,7 +800,7 @@ impl GainApp {
     }
 
     fn view_header(&self) -> Element<'_, Message> {
-        let session_count = self.backend.sessions().len();
+        let session_count = self.controller.sessions().len();
         let tabs = container(
             row![
                 button(text("Mixer").size(12))
@@ -624,11 +834,12 @@ impl GainApp {
             .align_y(Alignment::Center);
 
         // Compact Master volume row
-        let master_mute_label = if self.config.master_muted { "×" } else { "♪" };
-        let master_pct = if self.config.master_muted {
+        let config = self.controller.config();
+        let master_mute_label = if config.master_muted { "×" } else { "♪" };
+        let master_pct = if config.master_muted {
             "Muted".to_string()
         } else {
-            format!("{}%", self.config.master_percent())
+            format!("{}%", config.master_percent())
         };
 
         let master_row = row![
@@ -640,11 +851,11 @@ impl GainApp {
             .width(26)
             .height(26)
             .padding(0)
-            .style(theme::icon_button(self.config.master_muted))
+            .style(theme::icon_button(config.master_muted))
             .on_press(Message::ToggleMasterMute),
             row![
                 text("Master").size(12).color(theme::TEXT),
-                text(format!("• {}", self.backend.device_name()))
+                text(format!("• {}", self.controller.device_name()))
                     .size(12)
                     .color(theme::TEXT_MUTED),
             ]
@@ -652,15 +863,15 @@ impl GainApp {
             .width(Length::Fixed(190.0))
             .clip(true),
             dual_slider(
-                self.config.master_volume,
+                config.master_volume,
                 None,
-                self.config.master_muted,
+                config.master_muted,
                 Message::MasterVolumeChanged,
             ),
             text(master_pct)
                 .size(12)
                 .font(Font::MONOSPACE)
-                .color(if self.config.master_muted {
+                .color(if config.master_muted {
                     theme::TEXT_MUTED
                 } else {
                     theme::TEXT
@@ -752,7 +963,7 @@ impl GainApp {
             _ => None,
         };
 
-        for item in &self.config.items {
+        for item in &self.controller.config().items {
             match item {
                 MixerItem::Group(group) => {
                     if dragged_group_id == Some(group.id) {
@@ -1427,15 +1638,15 @@ impl GainApp {
     fn view_drag_ghost<'a>(&'a self, payload: DragPayload) -> Element<'a, Message> {
         match payload {
             DragPayload::Rule(rid) => {
-                let Some((rule, group_id)) = self.config.find_rule(rid) else {
+                let Some((rule, group_id)) = self.controller.config().find_rule(rid) else {
                     return Space::new().into();
                 };
-                let group = group_id.and_then(|gid| self.config.find_group(gid));
-                let Some(eval) = self.report.evaluated_by_rule.get(&rid) else {
+                let group = group_id.and_then(|gid| self.controller.config().find_group(gid));
+                let report = self.controller.report();
+                let Some(eval) = report.evaluated_by_rule.get(&rid) else {
                     return Space::new().into();
                 };
-                let is_active = self
-                    .report
+                let is_active = report
                     .sessions_by_rule
                     .get(&rid)
                     .is_some_and(|s| !s.is_empty());
@@ -1517,14 +1728,15 @@ impl GainApp {
                 .into()
             }
             DragPayload::Group(gid) => {
-                let Some(group) = self.config.find_group(gid) else {
+                let Some(group) = self.controller.config().find_group(gid) else {
                     return Space::new().into();
                 };
+                let report = self.controller.report();
                 let active_count = group
                     .rules
                     .iter()
                     .filter(|r| {
-                        self.report
+                        report
                             .sessions_by_rule
                             .get(&r.id)
                             .is_some_and(|s| !s.is_empty())
@@ -1585,26 +1797,29 @@ impl GainApp {
     }
 
     fn view_sessions<'a>(&'a self, report: &'a MatchReport) -> Element<'a, Message> {
+        let is_mock = self.controller.backend().is_mock();
         let mut rows_col = Column::new().width(Length::Fill);
-        let sessions = self.backend.sessions();
+        let sessions = self.controller.sessions();
 
-        rows_col = rows_col.push(
-            container(
-                row![
-                    Space::new().width(Length::Fill),
-                    button(text("+ Simulate Launch").size(12))
-                        .padding([5, 10])
-                        .style(theme::primary_button)
-                        .on_press(Message::OpenSimulateLaunchModal),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .padding([8, 12])
-            .width(Length::Fill),
-        );
-        rows_col = rows_col.push(
-            container(Space::new().height(1).width(Length::Fill)).style(theme::divider),
-        );
+        if is_mock {
+            rows_col = rows_col.push(
+                container(
+                    row![
+                        Space::new().width(Length::Fill),
+                        button(text("+ Simulate Launch").size(12))
+                            .padding([5, 10])
+                            .style(theme::primary_button)
+                            .on_press(Message::OpenSimulateLaunchModal),
+                    ]
+                    .align_y(Alignment::Center),
+                )
+                .padding([8, 12])
+                .width(Length::Fill),
+            );
+            rows_col = rows_col.push(
+                container(Space::new().height(1).width(Length::Fill)).style(theme::divider),
+            );
+        }
 
         if sessions.is_empty() {
             rows_col = rows_col.push(
@@ -1669,14 +1884,16 @@ impl GainApp {
                         .align_x(Horizontal::Right),
                 );
 
-                right_side = right_side.push(
-                    button(text("×").size(13).align_x(Horizontal::Center))
-                        .width(24)
-                        .height(24)
-                        .padding(0)
-                        .style(theme::danger_text_button)
-                        .on_press(Message::CloseSession(session.id)),
-                );
+                if is_mock {
+                    right_side = right_side.push(
+                        button(text("×").size(13).align_x(Horizontal::Center))
+                            .width(24)
+                            .height(24)
+                            .padding(0)
+                            .style(theme::danger_text_button)
+                            .on_press(Message::CloseSession(session.id)),
+                    );
+                }
 
                 let s_row = container(
                     row![
@@ -1727,7 +1944,7 @@ impl GainApp {
                     id: None,
                     label: "Standalone (No Group)".to_string(),
                 }];
-                for (gid, gname) in self.config.groups() {
+                for (gid, gname) in self.controller.config().groups() {
                     options.push(GroupOption {
                         id: Some(gid),
                         label: gname.to_string(),
