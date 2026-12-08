@@ -69,10 +69,11 @@ pub struct TrayHandle {
 impl TrayHandle {
     /// Spawns the system tray icon on a dedicated message-loop thread and invokes
     /// `on_action` whenever the user clicks the tray icon, selects a menu item, or
-    /// a second instance signals `wake_event_raw`.
+    /// an external process signals `wake_event_raw` / `quit_event_raw`.
     #[cfg(windows)]
     pub fn spawn(
         wake_event_raw: Option<isize>,
+        quit_event_raw: Option<isize>,
         on_action: impl Fn(TrayAction) + Send + Sync + 'static,
     ) -> Option<Self> {
         use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
@@ -159,8 +160,18 @@ impl TrayHandle {
 
                 let mut msg = MSG::default();
                 unsafe {
-                    if let Some(raw_handle) = wake_event_raw {
-                        let handles = [HANDLE(raw_handle as *mut core::ffi::c_void)];
+                    let mut handles: Vec<HANDLE> = Vec::with_capacity(2);
+                    let mut actions: Vec<TrayAction> = Vec::with_capacity(2);
+                    if let Some(raw) = wake_event_raw {
+                        handles.push(HANDLE(raw as *mut core::ffi::c_void));
+                        actions.push(TrayAction::Open);
+                    }
+                    if let Some(raw) = quit_event_raw {
+                        handles.push(HANDLE(raw as *mut core::ffi::c_void));
+                        actions.push(TrayAction::Quit);
+                    }
+
+                    if !handles.is_empty() {
                         while !loop_quit.load(Ordering::SeqCst) {
                             let wait = MsgWaitForMultipleObjects(
                                 Some(&handles),
@@ -168,8 +179,16 @@ impl TrayHandle {
                                 INFINITE,
                                 QS_ALLINPUT,
                             );
-                            if wait == WAIT_OBJECT_0 {
-                                wake_cb(TrayAction::Open);
+                            if let Some(offset) = wait.0.checked_sub(WAIT_OBJECT_0.0)
+                                && (offset as usize) < handles.len()
+                            {
+                                let action = actions[offset as usize];
+                                if action == TrayAction::Quit {
+                                    loop_quit.store(true, Ordering::SeqCst);
+                                    wake_cb(TrayAction::Quit);
+                                    break;
+                                }
+                                wake_cb(action);
                             }
                             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                                 if msg.message == WM_QUIT {
@@ -214,6 +233,7 @@ impl TrayHandle {
     #[cfg(not(windows))]
     pub fn spawn(
         _wake_event_raw: Option<isize>,
+        _quit_event_raw: Option<isize>,
         _on_action: impl Fn(TrayAction) + Send + Sync + 'static,
     ) -> Option<Self> {
         None

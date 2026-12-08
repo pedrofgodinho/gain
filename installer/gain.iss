@@ -1,10 +1,10 @@
 ; Inno Setup script for GainMixer (`gain.exe`)
 ; Build locally with:
 ;   $env:GAIN_ICO_OUT="$PWD\target\gain.ico"; cargo build --release -p gain-ui
-;   iscc /DMyAppVersion=1.0.0 installer\gain.iss
+;   iscc /DMyAppVersion=1.1.0 installer\gain.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.1.0"
 #endif
 
 #ifndef MyAppIco
@@ -38,8 +38,7 @@ UninstallDisplayName={#MyAppName}
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-CloseApplications=yes
-RestartApplications=yes
+CloseApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -60,3 +59,56 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+const
+  EVENT_MODIFY_STATE = $0002;
+
+function OpenEvent(dwDesiredAccess: DWORD; bInheritHandle: BOOL; lpName: string): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(hEvent: THandle): BOOL;
+  external 'SetEvent@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+procedure CloseRunningGainMixer();
+var
+  QuitEvent: THandle;
+  I: Integer;
+  ResultCode: Integer;
+begin
+  { First try graceful shutdown via Local\GainMixer_Quit (flushes config and removes tray icon). }
+  QuitEvent := OpenEvent(EVENT_MODIFY_STATE, False, 'Local\GainMixer_Quit');
+  if QuitEvent <> 0 then
+  begin
+    SetEvent(QuitEvent);
+    CloseHandle(QuitEvent);
+
+    for I := 1 to 30 do
+    begin
+      if not CheckForMutexes('Local\GainMixer_SingleInstance') then
+        break;
+      Sleep(50);
+    end;
+  end;
+
+  { Fallback for older GainMixer versions (e.g. v1.0.0 / v1.1.0) without the quit event,
+    or if the process is still releasing its handle. }
+  if CheckForMutexes('Local\GainMixer_SingleInstance') or (QuitEvent = 0) then
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(300);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  CloseRunningGainMixer();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  CloseRunningGainMixer();
+  Result := True;
+end;

@@ -38,6 +38,7 @@ pub struct LaunchOptions {
     pub mock: bool,
     pub start_minimized: bool,
     pub wake_event_raw: Option<isize>,
+    pub quit_event_raw: Option<isize>,
 }
 
 /// Runtime audio backend selector (live Windows WASAPI or simulated mock backend).
@@ -341,7 +342,8 @@ impl GainApp {
         };
 
         let tray_tx = ui_tx.clone();
-        let tray = TrayHandle::spawn(opts.wake_event_raw, move |action| match action {
+        let tray = TrayHandle::spawn(opts.wake_event_raw, opts.quit_event_raw, move |action| {
+            match action {
             TrayAction::Open => {
                 let _ = tray_tx.unbounded_send(Message::TrayOpen);
             }
@@ -351,6 +353,7 @@ impl GainApp {
             TrayAction::Quit => {
                 let _ = tray_tx.unbounded_send(Message::TrayQuit);
             }
+        }
         });
 
         let should_check_updates = !opts.mock && controller.config().check_updates_on_startup;
