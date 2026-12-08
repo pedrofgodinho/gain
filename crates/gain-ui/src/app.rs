@@ -26,6 +26,7 @@ use iced::{
     mouse, stream, window,
 };
 
+use crate::icons;
 use crate::theme;
 use crate::tray::{TrayAction, TrayHandle, window_icon};
 use crate::widgets::{drag_handle, drop_zone, dual_slider, floating};
@@ -786,7 +787,10 @@ impl GainApp {
         .style(theme::window_bg);
 
         if let Some(modal) = &self.modal {
-            stack![main_layout, self.view_modal(modal)].into()
+            // Render modal inside an opaque full-window backdrop instead of stacking
+            // a translucent overlay over `main_layout`, preventing tiny-skia partial-damage
+            // alpha darkening when hovering text inputs.
+            self.view_modal(modal)
         } else if let Some(drag) = self.drag_state {
             let ghost = self.view_drag_ghost(drag.payload);
             stack![
@@ -835,7 +839,11 @@ impl GainApp {
 
         // Compact Master volume row
         let config = self.controller.config();
-        let master_mute_label = if config.master_muted { "×" } else { "♪" };
+        let master_icon_color = if config.master_muted {
+            theme::DANGER
+        } else {
+            theme::TEXT_MUTED
+        };
         let master_pct = if config.master_muted {
             "Muted".to_string()
         } else {
@@ -843,16 +851,12 @@ impl GainApp {
         };
 
         let master_row = row![
-            button(
-                text(master_mute_label)
-                    .size(13)
-                    .align_x(Horizontal::Center)
-            )
-            .width(26)
-            .height(26)
-            .padding(0)
-            .style(theme::icon_button(config.master_muted))
-            .on_press(Message::ToggleMasterMute),
+            button(icons::volume(config.master_muted, 14.0, master_icon_color))
+                .width(26)
+                .height(26)
+                .padding(0)
+                .style(theme::icon_button(config.master_muted))
+                .on_press(Message::ToggleMasterMute),
             row![
                 text("Master").size(12).color(theme::TEXT),
                 text(format!("• {}", self.controller.device_name()))
@@ -913,8 +917,10 @@ impl GainApp {
 
         if !self.search.is_empty() {
             search_bar = search_bar.push(
-                button(text("×").size(13))
-                    .padding([4, 8])
+                button(icons::close(12.0, theme::TEXT_MUTED))
+                    .width(26)
+                    .height(26)
+                    .padding(0)
                     .style(theme::subtle_icon_button)
                     .on_press(Message::ClearSearch),
             );
@@ -1154,27 +1160,28 @@ impl GainApp {
             grab_offset,
         });
 
-        let collapse_btn = button(
-            text(if group.collapsed { "▸" } else { "▾" })
-                .size(12)
-                .align_x(Horizontal::Center),
-        )
+        let collapse_btn = button(icons::chevron_centered(
+            group.collapsed,
+            13.0,
+            theme::TEXT_MUTED,
+        ))
         .width(22)
         .height(22)
         .padding(0)
         .style(theme::subtle_icon_button)
         .on_press(Message::ToggleGroupCollapse(gid));
 
-        let mute_btn = button(
-            text(if group.muted { "×" } else { "♪" })
-                .size(12)
-                .align_x(Horizontal::Center),
-        )
-        .width(24)
-        .height(24)
-        .padding(0)
-        .style(theme::icon_button(group.muted))
-        .on_press(Message::ToggleGroupMute(gid));
+        let group_mute_color = if group.muted {
+            theme::DANGER
+        } else {
+            theme::TEXT_MUTED
+        };
+        let mute_btn = button(icons::volume(group.muted, 13.0, group_mute_color))
+            .width(24)
+            .height(24)
+            .padding(0)
+            .style(theme::icon_button(group.muted))
+            .on_press(Message::ToggleGroupMute(gid));
 
         let active_count_badge = container(
             text(format!("{}/{}", active_rules.len(), group.rules.len())).size(10),
@@ -1333,21 +1340,23 @@ impl GainApp {
                     let is_expanded = self.expanded_inactive_groups.contains(&gid);
                     let fold_label = if is_expanded {
                         format!(
-                            "▾ Hide {} inactive rules in {}",
+                            "Hide {} inactive rules in {}",
                             inactive_rules.len(),
                             group.name
                         )
                     } else {
                         format!(
-                            "▸ Show {} inactive rules in {}",
+                            "Show {} inactive rules in {}",
                             inactive_rules.len(),
                             group.name
                         )
                     };
 
                     let mut fold_row = Row::new()
+                        .spacing(6)
                         .width(Length::Fill)
                         .align_y(Alignment::Center)
+                        .push(icons::chevron(!is_expanded, 12.0, theme::TEXT_MUTED))
                         .push(text(fold_label).size(11));
 
                     if !is_expanded {
@@ -1474,16 +1483,17 @@ impl GainApp {
             grab_offset,
         });
 
-        let mute_btn = button(
-            text(if rule.muted { "×" } else { "♪" })
-                .size(12)
-                .align_x(Horizontal::Center),
-        )
-        .width(24)
-        .height(24)
-        .padding(0)
-        .style(theme::icon_button(rule.muted))
-        .on_press(Message::ToggleRuleMute(rid));
+        let rule_mute_color = if rule.muted {
+            theme::DANGER
+        } else {
+            theme::TEXT_MUTED
+        };
+        let mute_btn = button(icons::volume(rule.muted, 13.0, rule_mute_color))
+            .width(24)
+            .height(24)
+            .padding(0)
+            .style(theme::icon_button(rule.muted))
+            .on_press(Message::ToggleRuleMute(rid));
 
         let status_dot = container(Space::new().width(6).height(6)).style(theme::dot(is_active));
 
@@ -1560,7 +1570,7 @@ impl GainApp {
                 .into()
         };
 
-        let edit_btn = button(text("✎").size(12).align_x(Horizontal::Center))
+        let edit_btn = button(icons::edit(12.0, theme::TEXT_MUTED))
             .width(24)
             .height(24)
             .padding(0)
@@ -1695,7 +1705,7 @@ impl GainApp {
                 container(
                     row![
                         drag_handle(|_, _| Message::DragCancel),
-                        container(text(if rule.muted { "×" } else { "♪" }).size(12))
+                        container(icons::volume(rule.muted, 13.0, theme::GHOST_MUTED))
                             .width(24)
                             .height(24)
                             .align_x(Horizontal::Center)
@@ -1751,12 +1761,12 @@ impl GainApp {
                 container(
                     row![
                         drag_handle(|_, _| Message::DragCancel),
-                        text(if group.collapsed { "▸" } else { "▾" })
-                            .size(12)
-                            .color(theme::GHOST_MUTED)
-                            .width(Length::Fixed(18.0))
-                            .align_x(Horizontal::Center),
-                        container(text(if group.muted { "×" } else { "♪" }).size(12))
+                        container(icons::chevron(group.collapsed, 13.0, theme::GHOST_MUTED))
+                            .width(18)
+                            .height(18)
+                            .align_x(Horizontal::Center)
+                            .align_y(Vertical::Center),
+                        container(icons::volume(group.muted, 13.0, theme::GHOST_MUTED))
                             .width(24)
                             .height(24)
                             .align_x(Horizontal::Center)
@@ -1886,7 +1896,7 @@ impl GainApp {
 
                 if is_mock {
                     right_side = right_side.push(
-                        button(text("×").size(13).align_x(Horizontal::Center))
+                        button(icons::close(12.0, theme::TEXT_MUTED))
                             .width(24)
                             .height(24)
                             .padding(0)
@@ -1985,8 +1995,10 @@ impl GainApp {
                         row![
                             text(heading).size(14).color(theme::TEXT),
                             Space::new().width(Length::Fill),
-                            button(text("×").size(14))
-                                .padding([2, 6])
+                            button(icons::close(13.0, theme::TEXT_MUTED))
+                                .width(24)
+                                .height(24)
+                                .padding(0)
                                 .style(theme::subtle_icon_button)
                                 .on_press(Message::CloseModal),
                         ]
@@ -2051,8 +2063,10 @@ impl GainApp {
                     row![
                         text("New Group").size(14).color(theme::TEXT),
                         Space::new().width(Length::Fill),
-                        button(text("×").size(14))
-                            .padding([2, 6])
+                        button(icons::close(13.0, theme::TEXT_MUTED))
+                            .width(24)
+                            .height(24)
+                            .padding(0)
                             .style(theme::subtle_icon_button)
                             .on_press(Message::CloseModal),
                     ]
@@ -2091,8 +2105,10 @@ impl GainApp {
                     row![
                         text("Simulate App Launch").size(14).color(theme::TEXT),
                         Space::new().width(Length::Fill),
-                        button(text("×").size(14))
-                            .padding([2, 6])
+                        button(icons::close(13.0, theme::TEXT_MUTED))
+                            .width(24)
+                            .height(24)
+                            .padding(0)
                             .style(theme::subtle_icon_button)
                             .on_press(Message::CloseModal),
                     ]

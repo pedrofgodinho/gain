@@ -16,7 +16,7 @@ license = "MIT"
 gain-core = { path = "crates/gain-core" }
 gain-audio-win = { path = "crates/gain-audio-win" }
 gain-app = { path = "crates/gain-app" }
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "advanced", "thread-pool"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "advanced", "thread-pool", "svg"] }
 resvg = { version = "0.45", default-features = false }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"

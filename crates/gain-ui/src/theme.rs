@@ -19,7 +19,8 @@ pub const ACCENT_TEXT: Color = Color::from_rgb(0.055, 0.075, 0.110);
 pub const SUCCESS: Color = Color::from_rgb(0.204, 0.827, 0.600); // #34D399
 pub const SUCCESS_BG: Color = Color::from_rgba(0.204, 0.827, 0.600, 0.14);
 pub const DANGER: Color = Color::from_rgb(0.973, 0.443, 0.443); // #F87171
-pub const BACKDROP: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.58);
+// Opaque backdrop avoids tiny-skia partial-damage alpha accumulation when hovering inputs inside modals.
+pub const BACKDROP: Color = Color::from_rgb(0.043, 0.047, 0.059); // #0B0C0F
 
 pub fn window_bg(_theme: &Theme) -> container::Style {
     container::Style {
@@ -216,14 +217,9 @@ pub fn modal_card(_theme: &Theme) -> container::Style {
         background: Some(Background::Color(CARD)),
         text_color: Some(TEXT),
         border: Border {
-            color: BORDER,
-            width: 1.0,
+            color: Color::from_rgb(0.220, 0.251, 0.322), // #384052
+            width: 1.5,
             radius: 12.0.into(),
-        },
-        shadow: Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
-            offset: Vector::new(0.0, 8.0),
-            blur_radius: 24.0,
         },
         ..Default::default()
     }
