@@ -12,3 +12,4 @@ path = "src/main.rs"
 gain-core.workspace = true
 gain-app.workspace = true
 gain-audio-win.workspace = true
+iced.workspace = true
