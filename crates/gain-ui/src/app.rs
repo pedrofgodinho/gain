@@ -806,9 +806,10 @@ impl GainApp {
             }
             Message::TrayQuit => {
                 let _ = self.controller.flush_save_now();
-                // Drop tray handle immediately so the taskbar icon disappears right away.
+                // Drop tray handle first so Shell_NotifyIconW removes the taskbar icon cleanly,
+                // then exit immediately so winit/iced daemon threads cannot keep the process alive.
                 self._tray.take();
-                return iced::exit();
+                std::process::exit(0);
             }
             Message::UpdateChecked { manual, result } => match result {
                 UpdateCheckResult::Available { latest, url } => {
