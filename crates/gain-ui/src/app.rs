@@ -183,7 +183,9 @@ pub enum ModalState {
         group_id: Option<GroupId>,
     },
     GroupEditor {
+        editing_id: Option<GroupId>,
         name: String,
+        keep_rules_on_delete: bool,
     },
     SimulateLaunch {
         exe: String,
@@ -238,6 +240,7 @@ pub enum Message {
     OpenEditRuleModal(RuleId),
     PromoteSession(SessionId),
     OpenNewGroupModal,
+    OpenEditGroupModal(GroupId),
     OpenSimulateLaunchModal,
     CloseModal,
 
@@ -249,7 +252,9 @@ pub enum Message {
     DeleteRule,
 
     GroupNameChanged(String),
+    GroupKeepRulesToggled(bool),
     SaveGroup,
+    DeleteGroup,
 
     SimExeChanged(String),
     SimTitleChanged(String),
@@ -650,8 +655,19 @@ impl GainApp {
             }
             Message::OpenNewGroupModal => {
                 self.modal = Some(ModalState::GroupEditor {
+                    editing_id: None,
                     name: String::new(),
+                    keep_rules_on_delete: true,
                 });
+            }
+            Message::OpenEditGroupModal(gid) => {
+                if let Some(group) = self.controller.config().find_group(gid) {
+                    self.modal = Some(ModalState::GroupEditor {
+                        editing_id: Some(gid),
+                        name: group.name.clone(),
+                        keep_rules_on_delete: true,
+                    });
+                }
             }
             Message::OpenSimulateLaunchModal => {
                 self.modal = Some(ModalState::SimulateLaunch {
@@ -730,18 +746,47 @@ impl GainApp {
                 }
             }
             Message::GroupNameChanged(v) => {
-                if let Some(ModalState::GroupEditor { name }) = &mut self.modal {
+                if let Some(ModalState::GroupEditor { name, .. }) = &mut self.modal {
                     *name = v;
                 }
             }
+            Message::GroupKeepRulesToggled(keep) => {
+                if let Some(ModalState::GroupEditor {
+                    keep_rules_on_delete,
+                    ..
+                }) = &mut self.modal
+                {
+                    *keep_rules_on_delete = keep;
+                }
+            }
             Message::SaveGroup => {
-                if let Some(ModalState::GroupEditor { name }) = self.modal.clone() {
+                if let Some(ModalState::GroupEditor {
+                    editing_id, name, ..
+                }) = self.modal.clone()
+                {
                     let trimmed = name.trim();
                     if !trimmed.is_empty() {
-                        self.controller.add_group(trimmed);
+                        if let Some(gid) = editing_id {
+                            self.controller.rename_group(gid, trimmed);
+                        } else {
+                            self.controller.add_group(trimmed);
+                        }
                         self.modal = None;
                         let _ = self.controller.flush_save_now();
                     }
+                }
+            }
+            Message::DeleteGroup => {
+                if let Some(ModalState::GroupEditor {
+                    editing_id: Some(gid),
+                    keep_rules_on_delete,
+                    ..
+                }) = self.modal
+                {
+                    self.controller.delete_group(gid, keep_rules_on_delete);
+                    self.expanded_inactive_groups.remove(&gid);
+                    self.modal = None;
+                    let _ = self.controller.flush_save_now();
                 }
             }
             Message::SimExeChanged(v) => {
@@ -1316,6 +1361,13 @@ impl GainApp {
             .style(theme::secondary_button)
             .on_press(Message::OpenNewRuleModal(Some(gid)));
 
+        let edit_group_btn = button(icons::edit(12.0, theme::TEXT_MUTED))
+            .width(24)
+            .height(24)
+            .padding(0)
+            .style(theme::subtle_icon_button)
+            .on_press(Message::OpenEditGroupModal(gid));
+
         let header_content = row![
             handle,
             collapse_btn,
@@ -1335,6 +1387,7 @@ impl GainApp {
                 .width(Length::Fixed(42.0))
                 .align_x(Horizontal::Right),
             add_rule_btn,
+            edit_group_btn,
         ]
         .spacing(7)
         .align_y(Alignment::Center);
@@ -2161,10 +2214,22 @@ impl GainApp {
                 .style(theme::modal_card)
                 .into()
             }
-            ModalState::GroupEditor { name } => container(
-                column![
+            ModalState::GroupEditor {
+                editing_id,
+                name,
+                keep_rules_on_delete,
+            } => {
+                let is_edit = editing_id.is_some();
+                let heading = if is_edit { "Edit Group" } else { "New Group" };
+                let save_label = if is_edit { "Save" } else { "Create" };
+                let rule_count = editing_id
+                    .and_then(|gid| self.controller.config().find_group(gid))
+                    .map(|g| g.rules.len())
+                    .unwrap_or(0);
+
+                let mut body = column![
                     row![
-                        text("New Group").size(14).color(theme::TEXT),
+                        text(heading).size(14).color(theme::TEXT),
                         Space::new().width(Length::Fill),
                         button(icons::close(13.0, theme::TEXT_MUTED))
                             .width(24)
@@ -2176,7 +2241,7 @@ impl GainApp {
                     .align_y(Alignment::Center),
                     column![
                         text("Group Name").size(11).color(theme::TEXT_MUTED),
-                        text_input("e.g. Media, Browsers", name)
+                        text_input("Group name", name)
                             .size(12)
                             .padding([7, 10])
                             .style(theme::input_style)
@@ -2184,25 +2249,55 @@ impl GainApp {
                             .on_submit(Message::SaveGroup),
                     ]
                     .spacing(4),
-                    row![
-                        Space::new().width(Length::Fill),
+                ]
+                .spacing(12);
+
+                if is_edit && rule_count > 0 {
+                    body = body.push(
+                        checkbox(*keep_rules_on_delete)
+                            .label(if rule_count == 1 {
+                                "Keep rule as standalone when deleting"
+                            } else {
+                                "Keep rules as standalone when deleting"
+                            })
+                            .size(15)
+                            .text_size(12)
+                            .on_toggle(Message::GroupKeepRulesToggled),
+                    );
+                }
+
+                let mut footer = Row::new().spacing(8).align_y(Alignment::Center);
+                if is_edit {
+                    footer = footer.push(
+                        button(text("Delete").size(12))
+                            .padding([6, 10])
+                            .style(theme::danger_text_button)
+                            .on_press(Message::DeleteGroup),
+                    );
+                }
+                footer = footer
+                    .push(Space::new().width(Length::Fill))
+                    .push(
                         button(text("Cancel").size(12))
                             .padding([6, 12])
                             .style(theme::secondary_button)
                             .on_press(Message::CloseModal),
-                        button(text("Create").size(12))
+                    )
+                    .push(
+                        button(text(save_label).size(12))
                             .padding([6, 14])
                             .style(theme::primary_button)
                             .on_press(Message::SaveGroup),
-                    ]
-                    .spacing(8),
-                ]
-                .spacing(12),
-            )
-            .padding(16)
-            .width(Length::Fixed(360.0))
-            .style(theme::modal_card)
-            .into(),
+                    );
+
+                body = body.push(footer);
+
+                container(body)
+                    .padding(16)
+                    .width(Length::Fixed(360.0))
+                    .style(theme::modal_card)
+                    .into()
+            }
             ModalState::SimulateLaunch { exe, title } => container(
                 column![
                     row![

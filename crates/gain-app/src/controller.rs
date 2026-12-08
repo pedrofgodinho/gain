@@ -350,6 +350,24 @@ impl<B: AudioBackend> MixerController<B> {
         id
     }
 
+    pub fn rename_group(&mut self, group_id: GroupId, name: impl Into<String>) -> bool {
+        let renamed = self.config.rename_group(group_id, name);
+        if renamed {
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+        renamed
+    }
+
+    pub fn delete_group(&mut self, group_id: GroupId, keep_rules: bool) -> bool {
+        let deleted = self.config.delete_group(group_id, keep_rules).is_some();
+        if deleted {
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+        deleted
+    }
+
     pub fn upsert_rule(&mut self, rule: Rule, target_group: Option<GroupId>) {
         self.config.upsert_rule(rule, target_group);
         self.mark_dirty();

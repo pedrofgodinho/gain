@@ -396,6 +396,38 @@ impl MixerConfig {
         }
     }
 
+    /// Renames an existing group. Returns `true` if the group was found and updated.
+    pub fn rename_group(&mut self, id: GroupId, name: impl Into<String>) -> bool {
+        let new_name = name.into();
+        if let Some(group) = self.find_group_mut(id) {
+            group.name = new_name;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Deletes a group. When `keep_rules` is `true`, its child rules are promoted
+    /// to standalone items at the group's former priority position.
+    pub fn delete_group(&mut self, id: GroupId, keep_rules: bool) -> Option<Group> {
+        let idx = self
+            .items
+            .iter()
+            .position(|item| matches!(item, MixerItem::Group(g) if g.id == id))?;
+        let group = match self.items.remove(idx) {
+            MixerItem::Group(g) => g,
+            MixerItem::Rule(_) => unreachable!(),
+        };
+
+        if keep_rules {
+            for (offset, rule) in group.rules.iter().cloned().enumerate() {
+                self.items.insert(idx + offset, MixerItem::Rule(rule));
+            }
+        }
+
+        Some(group)
+    }
+
     pub fn add_group(&mut self, name: impl Into<String>) -> GroupId {
         let id = self.next_group_id();
         let group = Group::new(id, name, 1.0, Vec::new());
@@ -716,5 +748,46 @@ impl MixerConfig {
             sessions_by_rule,
             match_by_session,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_and_delete_group_preserving_or_dropping_rules() {
+        let mut config = MixerConfig {
+            items: vec![
+                MixerItem::Group(Group::new(
+                    GroupId(1),
+                    "Games",
+                    0.5,
+                    vec![
+                        Rule::new(RuleId(1), "App A", "a.exe", "", 0.8),
+                        Rule::new(RuleId(2), "App B", "b.exe", "", 0.6),
+                    ],
+                )),
+                MixerItem::Rule(Rule::new(RuleId(3), "Everything Else", "", "", 1.0)),
+            ],
+            ..Default::default()
+        };
+
+        assert!(config.rename_group(GroupId(1), "Gaming"));
+        assert_eq!(config.find_group(GroupId(1)).unwrap().name, "Gaming");
+
+        // Deleting with keep_rules=true promotes child rules in priority order.
+        let mut kept = config.clone();
+        assert!(kept.delete_group(GroupId(1), true).is_some());
+        assert_eq!(kept.items.len(), 3);
+        assert!(matches!(&kept.items[0], MixerItem::Rule(r) if r.id == RuleId(1)));
+        assert!(matches!(&kept.items[1], MixerItem::Rule(r) if r.id == RuleId(2)));
+        assert!(matches!(&kept.items[2], MixerItem::Rule(r) if r.id == RuleId(3)));
+
+        // Deleting with keep_rules=false drops child rules as well.
+        let mut dropped = config;
+        assert!(dropped.delete_group(GroupId(1), false).is_some());
+        assert_eq!(dropped.items.len(), 1);
+        assert!(matches!(&dropped.items[0], MixerItem::Rule(r) if r.id == RuleId(3)));
     }
 }
