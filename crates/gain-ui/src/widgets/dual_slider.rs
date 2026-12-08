@@ -9,13 +9,14 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Quad};
 use iced::advanced::widget::{self, Tree, Widget};
 use iced::advanced::{Clipboard, Shell};
-use iced::{Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Theme, mouse};
+use iced::{Border, Color, Element, Event, Length, Rectangle, Shadow, Size, Theme, keyboard, mouse};
 
 use crate::theme;
 
 #[derive(Debug, Default)]
 struct State {
     is_dragging: bool,
+    shift_held: bool,
 }
 
 /// Custom dual-tone horizontal volume slider in `0.0..=1.0`.
@@ -136,6 +137,24 @@ where
             {
                 state.is_dragging = false;
                 shell.capture_event();
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(mods)) => {
+                state.shift_held = mods.shift();
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if cursor.is_over(bounds) => {
+                let dy = match *delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y,
+                    mouse::ScrollDelta::Pixels { y, .. } => y,
+                };
+                if dy.abs() > f32::EPSILON {
+                    let step = if state.shift_held { 0.01 } else { 0.05 };
+                    let dir = if dy > 0.0 { 1.0 } else { -1.0 };
+                    let next = ((self.value + dir * step).clamp(0.0, 1.0) * 100.0).round() / 100.0;
+                    if (next - self.value).abs() > f32::EPSILON {
+                        shell.publish((self.on_change)(next));
+                    }
+                    shell.capture_event();
+                }
             }
             _ => {}
         }
