@@ -1,0 +1,8 @@
+[package]
+name = "gain-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gain-core.workspace = true

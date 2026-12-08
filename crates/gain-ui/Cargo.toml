@@ -1,0 +1,14 @@
+[package]
+name = "gain-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "gain"
+path = "src/main.rs"
+
+[dependencies]
+gain-core.workspace = true
+gain-app.workspace = true
+gain-audio-win.workspace = true
