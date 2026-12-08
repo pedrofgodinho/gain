@@ -12,6 +12,7 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
 const MENU_OPEN_ID: &str = "gain-tray-open";
+const MENU_CHECK_UPDATES_ID: &str = "gain-tray-check-updates";
 const MENU_QUIT_ID: &str = "gain-tray-quit";
 const APP_ICON_SVG: &[u8] = include_bytes!("../assets/icons/app_icon.svg");
 
@@ -19,6 +20,7 @@ const APP_ICON_SVG: &[u8] = include_bytes!("../assets/icons/app_icon.svg");
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     Open,
+    CheckUpdates,
     Quit,
 }
 
@@ -104,6 +106,8 @@ impl TrayHandle {
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
             if event.id == MenuId::new(MENU_OPEN_ID) {
                 menu_cb(TrayAction::Open);
+            } else if event.id == MenuId::new(MENU_CHECK_UPDATES_ID) {
+                menu_cb(TrayAction::CheckUpdates);
             } else if event.id == MenuId::new(MENU_QUIT_ID) {
                 // Signal our own message loop to exit cleanly even if `PostThreadMessageW`
                 // from the main thread arrives while `TrackPopupMenu` is still unwinding.
@@ -132,8 +136,11 @@ impl TrayHandle {
 
                 let menu = Menu::new();
                 let open_item = MenuItem::with_id(MENU_OPEN_ID, "Open", true, None);
+                let check_updates_item =
+                    MenuItem::with_id(MENU_CHECK_UPDATES_ID, "Check for Updates", true, None);
                 let quit_item = MenuItem::with_id(MENU_QUIT_ID, "Quit", true, None);
                 let _ = menu.append(&open_item);
+                let _ = menu.append(&check_updates_item);
                 let _ = menu.append(&quit_item);
 
                 let Ok(_tray_icon) = TrayIconBuilder::new()

@@ -289,6 +289,13 @@ impl<B: AudioBackend> MixerController<B> {
             .send_command(AudioCommand::SetMasterMute(self.config.master_muted));
     }
 
+    pub fn set_check_updates_on_startup(&mut self, enabled: bool) {
+        if self.config.check_updates_on_startup != enabled {
+            self.config.check_updates_on_startup = enabled;
+            self.mark_dirty();
+        }
+    }
+
     pub fn set_group_volume(&mut self, group_id: GroupId, volume: f32) {
         let v = volume.clamp(0.0, 1.0);
         if let Some(group) = self.config.find_group_mut(group_id) {
@@ -482,6 +489,7 @@ mod tests {
         let config = MixerConfig {
             master_volume: 1.0,
             master_muted: false,
+            check_updates_on_startup: true,
             items: vec![MixerItem::Group(Group::new(
                 GroupId(1),
                 "Games",
@@ -518,6 +526,7 @@ mod tests {
         let config = MixerConfig {
             master_volume: 1.0,
             master_muted: false,
+            check_updates_on_startup: true,
             items: vec![MixerItem::Group(Group::new(
                 GroupId(1),
                 "Games",
@@ -575,6 +584,7 @@ mod tests {
         let config = MixerConfig {
             master_volume: 1.0,
             master_muted: false,
+            check_updates_on_startup: true,
             items: vec![MixerItem::Group(Group::new(
                 GroupId(1),
                 "Games",

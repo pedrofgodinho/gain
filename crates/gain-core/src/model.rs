@@ -84,6 +84,10 @@ fn default_volume() -> f32 {
     1.0
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// A rule that matches audio sessions by executable pattern and/or window title.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
@@ -258,6 +262,8 @@ pub struct MixerConfig {
     pub master_volume: f32,
     #[serde(default)]
     pub master_muted: bool,
+    #[serde(default = "default_true")]
+    pub check_updates_on_startup: bool,
     #[serde(default)]
     pub items: Vec<MixerItem>,
 }
@@ -267,6 +273,7 @@ impl Default for MixerConfig {
         Self {
             master_volume: 1.0,
             master_muted: false,
+            check_updates_on_startup: true,
             items: Vec::new(),
         }
     }

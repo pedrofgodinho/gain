@@ -72,6 +72,7 @@ pub fn default_live_config() -> MixerConfig {
     MixerConfig {
         master_volume: 1.0,
         master_muted: false,
+        check_updates_on_startup: true,
         items: vec![
             MixerItem::Group(Group::new(GroupId(1), "Games", 1.0, Vec::new())),
             MixerItem::Group(Group::new(GroupId(2), "Voice & Comms", 1.0, Vec::new())),
@@ -220,6 +221,7 @@ mod tests {
         let config = MixerConfig {
             master_volume: 0.65,
             master_muted: false,
+            check_updates_on_startup: false,
             items: vec![MixerItem::Group(group), MixerItem::Rule(catch_all)],
         };
 

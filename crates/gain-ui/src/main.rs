@@ -5,6 +5,7 @@ mod icons;
 mod single_instance;
 mod theme;
 mod tray;
+mod updater;
 mod widgets;
 
 use app::{GainApp, LaunchOptions};

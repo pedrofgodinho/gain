@@ -18,8 +18,8 @@ use iced::futures::channel::mpsc as futures_mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
 use iced::keyboard::{self, Key, key::Named};
 use iced::widget::{
-    Column, Row, Space, button, column, container, pick_list, row, scrollable, stack, text,
-    text_input, tooltip,
+    Column, Row, Space, button, checkbox, column, container, pick_list, row, scrollable, stack,
+    text, text_input, tooltip,
 };
 use iced::{
     Alignment, Element, Event, Font, Length, Point, Size, Subscription, Task, Theme, Vector, event,
@@ -29,6 +29,7 @@ use iced::{
 use crate::icons;
 use crate::theme;
 use crate::tray::{TrayAction, TrayHandle, window_icon};
+use crate::updater::{self, UpdateCheckResult};
 use crate::widgets::{drag_handle, drop_zone, dual_slider, floating};
 
 /// Launch configuration parsed from CLI flags.
@@ -188,6 +189,14 @@ pub enum ModalState {
         exe: String,
         title: String,
     },
+    UpdatePrompt {
+        latest: String,
+        url: String,
+        dont_ask_again: bool,
+    },
+    UpdateStatus {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -252,7 +261,17 @@ pub enum Message {
     FlushConfigSave,
     CloseRequested(window::Id),
     TrayOpen,
+    TrayCheckUpdates,
     TrayQuit,
+
+    // Update notification modal events
+    UpdateChecked {
+        manual: bool,
+        result: UpdateCheckResult,
+    },
+    UpdateDontAskToggled(bool),
+    OpenUpdateReleases,
+    DismissUpdatePrompt,
 }
 
 pub struct GainApp {
@@ -321,10 +340,27 @@ impl GainApp {
             TrayAction::Open => {
                 let _ = tray_tx.unbounded_send(Message::TrayOpen);
             }
+            TrayAction::CheckUpdates => {
+                let _ = tray_tx.unbounded_send(Message::TrayCheckUpdates);
+            }
             TrayAction::Quit => {
                 let _ = tray_tx.unbounded_send(Message::TrayQuit);
             }
         });
+
+        let should_check_updates = !opts.mock && controller.config().check_updates_on_startup;
+        if should_check_updates {
+            let update_tx = ui_tx.clone();
+            thread::spawn(move || {
+                // Slight delay so startup stays snappy; runs once with zero polling afterward.
+                thread::sleep(std::time::Duration::from_secs(2));
+                let result = updater::check_for_update();
+                let _ = update_tx.unbounded_send(Message::UpdateChecked {
+                    manual: false,
+                    result,
+                });
+            });
+        }
 
         let mut app = Self {
             controller,
@@ -758,11 +794,76 @@ impl GainApp {
             Message::TrayOpen => {
                 return self.open_or_focus_window();
             }
+            Message::TrayCheckUpdates => {
+                let update_tx = self.ui_tx.clone();
+                thread::spawn(move || {
+                    let result = updater::check_for_update();
+                    let _ = update_tx.unbounded_send(Message::UpdateChecked {
+                        manual: true,
+                        result,
+                    });
+                });
+            }
             Message::TrayQuit => {
                 let _ = self.controller.flush_save_now();
                 // Drop tray handle immediately so the taskbar icon disappears right away.
                 self._tray.take();
                 return iced::exit();
+            }
+            Message::UpdateChecked { manual, result } => match result {
+                UpdateCheckResult::Available { latest, url } => {
+                    self.modal = Some(ModalState::UpdatePrompt {
+                        latest,
+                        url,
+                        dont_ask_again: !self.controller.config().check_updates_on_startup,
+                    });
+                    return self.open_or_focus_window();
+                }
+                UpdateCheckResult::UpToDate => {
+                    if manual {
+                        self.modal = Some(ModalState::UpdateStatus {
+                            message: format!("GainMixer v{} is up to date.", env!("CARGO_PKG_VERSION")),
+                        });
+                        return self.open_or_focus_window();
+                    }
+                }
+                UpdateCheckResult::Failed(err) => {
+                    if manual {
+                        self.modal = Some(ModalState::UpdateStatus {
+                            message: format!("Could not check for updates ({err})."),
+                        });
+                        return self.open_or_focus_window();
+                    }
+                }
+            },
+            Message::UpdateDontAskToggled(checked) => {
+                if let Some(ModalState::UpdatePrompt { dont_ask_again, .. }) = &mut self.modal {
+                    *dont_ask_again = checked;
+                }
+            }
+            Message::OpenUpdateReleases => {
+                if let Some(ModalState::UpdatePrompt {
+                    url,
+                    dont_ask_again,
+                    ..
+                }) = self.modal.take()
+                {
+                    if dont_ask_again {
+                        self.controller.set_check_updates_on_startup(false);
+                        let _ = self.controller.flush_save_now();
+                    }
+                    updater::open_releases_page(&url);
+                }
+            }
+            Message::DismissUpdatePrompt => {
+                if let Some(ModalState::UpdatePrompt { dont_ask_again, .. }) = self.modal.take()
+                    && dont_ask_again
+                {
+                    self.controller.set_check_updates_on_startup(false);
+                    let _ = self.controller.flush_save_now();
+                } else {
+                    self.modal = None;
+                }
             }
         }
         Task::none()
@@ -2152,6 +2253,80 @@ impl GainApp {
             )
             .padding(16)
             .width(Length::Fixed(360.0))
+            .style(theme::modal_card)
+            .into(),
+            ModalState::UpdatePrompt {
+                latest,
+                dont_ask_again,
+                ..
+            } => container(
+                column![
+                    row![
+                        text("Update Available").size(14).color(theme::TEXT),
+                        Space::new().width(Length::Fill),
+                        button(icons::close(13.0, theme::TEXT_MUTED))
+                            .width(24)
+                            .height(24)
+                            .padding(0)
+                            .style(theme::subtle_icon_button)
+                            .on_press(Message::DismissUpdatePrompt),
+                    ]
+                    .align_y(Alignment::Center),
+                    text(format!(
+                        "New version available (v{latest}). Open releases page?"
+                    ))
+                    .size(12)
+                    .color(theme::TEXT_MUTED),
+                    checkbox(*dont_ask_again)
+                        .label("Don't ask again")
+                        .size(15)
+                        .text_size(12)
+                        .on_toggle(Message::UpdateDontAskToggled),
+                    row![
+                        Space::new().width(Length::Fill),
+                        button(text("Later").size(12))
+                            .padding([6, 12])
+                            .style(theme::secondary_button)
+                            .on_press(Message::DismissUpdatePrompt),
+                        button(text("Open Releases").size(12))
+                            .padding([6, 14])
+                            .style(theme::primary_button)
+                            .on_press(Message::OpenUpdateReleases),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(12),
+            )
+            .padding(16)
+            .width(Length::Fixed(360.0))
+            .style(theme::modal_card)
+            .into(),
+            ModalState::UpdateStatus { message } => container(
+                column![
+                    row![
+                        text("Check for Updates").size(14).color(theme::TEXT),
+                        Space::new().width(Length::Fill),
+                        button(icons::close(13.0, theme::TEXT_MUTED))
+                            .width(24)
+                            .height(24)
+                            .padding(0)
+                            .style(theme::subtle_icon_button)
+                            .on_press(Message::CloseModal),
+                    ]
+                    .align_y(Alignment::Center),
+                    text(message).size(12).color(theme::TEXT_MUTED),
+                    row![
+                        Space::new().width(Length::Fill),
+                        button(text("OK").size(12))
+                            .padding([6, 14])
+                            .style(theme::primary_button)
+                            .on_press(Message::CloseModal),
+                    ],
+                ]
+                .spacing(12),
+            )
+            .padding(16)
+            .width(Length::Fixed(340.0))
             .style(theme::modal_card)
             .into(),
         };

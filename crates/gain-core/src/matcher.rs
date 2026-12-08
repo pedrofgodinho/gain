@@ -176,6 +176,7 @@ mod tests {
         let config = MixerConfig {
             master_volume: 1.0,
             master_muted: false,
+            check_updates_on_startup: true,
             items: vec![
                 MixerItem::Group(Group::new(
                     GroupId(1),
