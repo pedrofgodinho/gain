@@ -769,6 +769,7 @@ dependencies = [
  "resvg",
  "tray-icon",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

@@ -36,6 +36,7 @@ use crate::widgets::{drag_handle, drop_zone, dual_slider, floating};
 pub struct LaunchOptions {
     pub mock: bool,
     pub start_minimized: bool,
+    pub wake_event_raw: Option<isize>,
 }
 
 /// Runtime audio backend selector (live Windows WASAPI or simulated mock backend).
@@ -316,7 +317,7 @@ impl GainApp {
         };
 
         let tray_tx = ui_tx.clone();
-        let tray = TrayHandle::spawn(move |action| match action {
+        let tray = TrayHandle::spawn(opts.wake_event_raw, move |action| match action {
             TrayAction::Open => {
                 let _ = tray_tx.unbounded_send(Message::TrayOpen);
             }

@@ -2,11 +2,13 @@
 
 mod app;
 mod icons;
+mod single_instance;
 mod theme;
 mod tray;
 mod widgets;
 
 use app::{GainApp, LaunchOptions};
+use single_instance::SingleInstanceGuard;
 
 fn parse_launch_options() -> LaunchOptions {
     let mut mock = false;
@@ -23,11 +25,25 @@ fn parse_launch_options() -> LaunchOptions {
     LaunchOptions {
         mock,
         start_minimized,
+        wake_event_raw: None,
     }
 }
 
 fn main() -> iced::Result {
-    let opts = parse_launch_options();
+    let mut opts = parse_launch_options();
+
+    // Enforce single instance for live runs (allow `--mock` instances alongside live GainMixer).
+    let _instance_guard = if opts.mock {
+        None
+    } else {
+        match SingleInstanceGuard::acquire() {
+            Some(guard) => {
+                opts.wake_event_raw = guard.wake_event_raw();
+                Some(guard)
+            }
+            None => return Ok(()),
+        }
+    };
 
     iced::daemon(move || GainApp::boot(opts), GainApp::update, GainApp::view)
         .title(GainApp::title)

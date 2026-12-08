@@ -110,7 +110,7 @@ pub fn save_config_atomic(path: &Path, config: &MixerConfig) -> Result<(), Persi
         .file_name()
         .map(|n| n.to_os_string())
         .unwrap_or_else(|| "config.toml".into());
-    tmp_name.push(".tmp");
+    tmp_name.push(format!(".{}.tmp", std::process::id()));
     let tmp_path = path.with_file_name(tmp_name);
 
     {

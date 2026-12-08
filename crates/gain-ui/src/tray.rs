@@ -66,12 +66,18 @@ pub struct TrayHandle {
 
 impl TrayHandle {
     /// Spawns the system tray icon on a dedicated message-loop thread and invokes
-    /// `on_action` whenever the user clicks the tray icon or selects a menu item.
+    /// `on_action` whenever the user clicks the tray icon, selects a menu item, or
+    /// a second instance signals `wake_event_raw`.
     #[cfg(windows)]
-    pub fn spawn(on_action: impl Fn(TrayAction) + Send + Sync + 'static) -> Option<Self> {
-        use windows::Win32::System::Threading::GetCurrentThreadId;
+    pub fn spawn(
+        wake_event_raw: Option<isize>,
+        on_action: impl Fn(TrayAction) + Send + Sync + 'static,
+    ) -> Option<Self> {
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
         use windows::Win32::UI::WindowsAndMessaging::{
-            DispatchMessageW, GetMessageW, MSG, PostQuitMessage, TranslateMessage,
+            DispatchMessageW, GetMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW,
+            PostQuitMessage, QS_ALLINPUT, TranslateMessage, WM_QUIT,
         };
 
         let on_action = Arc::new(on_action);
@@ -111,6 +117,7 @@ impl TrayHandle {
 
         let (tid_tx, tid_rx) = std::sync::mpsc::channel::<Option<u32>>();
         let loop_quit = Arc::clone(&quit_flag);
+        let wake_cb = Arc::clone(&on_action);
         let join = thread::Builder::new()
             .name("gain-tray".into())
             .spawn(move || {
@@ -145,13 +152,39 @@ impl TrayHandle {
 
                 let mut msg = MSG::default();
                 unsafe {
-                    while !loop_quit.load(Ordering::SeqCst)
-                        && GetMessageW(&mut msg, None, 0, 0).as_bool()
-                    {
-                        let _ = TranslateMessage(&msg);
-                        DispatchMessageW(&msg);
-                        if loop_quit.load(Ordering::SeqCst) {
-                            break;
+                    if let Some(raw_handle) = wake_event_raw {
+                        let handles = [HANDLE(raw_handle as *mut core::ffi::c_void)];
+                        while !loop_quit.load(Ordering::SeqCst) {
+                            let wait = MsgWaitForMultipleObjects(
+                                Some(&handles),
+                                false,
+                                INFINITE,
+                                QS_ALLINPUT,
+                            );
+                            if wait == WAIT_OBJECT_0 {
+                                wake_cb(TrayAction::Open);
+                            }
+                            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                                if msg.message == WM_QUIT {
+                                    loop_quit.store(true, Ordering::SeqCst);
+                                    break;
+                                }
+                                let _ = TranslateMessage(&msg);
+                                DispatchMessageW(&msg);
+                                if loop_quit.load(Ordering::SeqCst) {
+                                    break;
+                                }
+                            }
+                        }
+                    } else {
+                        while !loop_quit.load(Ordering::SeqCst)
+                            && GetMessageW(&mut msg, None, 0, 0).as_bool()
+                        {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                            if loop_quit.load(Ordering::SeqCst) {
+                                break;
+                            }
                         }
                     }
                 }
@@ -172,7 +205,10 @@ impl TrayHandle {
     }
 
     #[cfg(not(windows))]
-    pub fn spawn(_on_action: impl Fn(TrayAction) + Send + Sync + 'static) -> Option<Self> {
+    pub fn spawn(
+        _wake_event_raw: Option<isize>,
+        _on_action: impl Fn(TrayAction) + Send + Sync + 'static,
+    ) -> Option<Self> {
         None
     }
 }
