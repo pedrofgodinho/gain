@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "gain-app"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "gain-core",
  "serde",
@@ -744,7 +744,7 @@ dependencies = [
 
 [[package]]
 name = "gain-audio-win"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "gain-core",
  "windows",
@@ -753,14 +753,14 @@ dependencies = [
 
 [[package]]
 name = "gain-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "gain-ui"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "gain-app",
  "gain-audio-win",
