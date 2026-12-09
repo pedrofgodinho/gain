@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -33,10 +34,11 @@ use crate::updater::{self, UpdateCheckResult};
 use crate::widgets::{drag_handle, drop_zone, dual_slider, floating};
 
 /// Launch configuration parsed from CLI flags.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct LaunchOptions {
     pub mock: bool,
     pub start_minimized: bool,
+    pub screenshot_path: Option<PathBuf>,
     pub wake_event_raw: Option<isize>,
     pub quit_event_raw: Option<isize>,
 }
@@ -277,6 +279,8 @@ pub enum Message {
     // Daemon, backend, tray, and debounced persistence events
     BackendEvent,
     FlushConfigSave,
+    WindowOpened(window::Id),
+    ScreenshotCaptured(window::Screenshot),
     CloseRequested(window::Id),
     WindowCheckMinimized(window::Id),
     WindowMinimizedResult(window::Id, Option<bool>),
@@ -311,6 +315,7 @@ pub enum Message {
 pub struct GainApp {
     controller: MixerController<ActiveBackend>,
     main_window: Option<window::Id>,
+    screenshot_path: Option<PathBuf>,
     ui_tx: futures_mpsc::UnboundedSender<Message>,
     ui_rx_holder: EventStreamHolder,
     _tray: Option<TrayHandle>,
@@ -369,22 +374,29 @@ impl GainApp {
             }
         };
 
-        let tray_tx = ui_tx.clone();
-        let tray = TrayHandle::spawn(opts.wake_event_raw, opts.quit_event_raw, move |action| {
-            match action {
-            TrayAction::Open => {
-                let _ = tray_tx.unbounded_send(Message::TrayOpen);
-            }
-            TrayAction::CheckUpdates => {
-                let _ = tray_tx.unbounded_send(Message::TrayCheckUpdates);
-            }
-            TrayAction::Quit => {
-                let _ = tray_tx.unbounded_send(Message::TrayQuit);
-            }
-        }
-        });
+        let is_screenshot = opts.screenshot_path.is_some();
 
-        let should_check_updates = !opts.mock && controller.config().check_updates_on_startup;
+        let tray = if is_screenshot {
+            None
+        } else {
+            let tray_tx = ui_tx.clone();
+            TrayHandle::spawn(opts.wake_event_raw, opts.quit_event_raw, move |action| {
+                match action {
+                    TrayAction::Open => {
+                        let _ = tray_tx.unbounded_send(Message::TrayOpen);
+                    }
+                    TrayAction::CheckUpdates => {
+                        let _ = tray_tx.unbounded_send(Message::TrayCheckUpdates);
+                    }
+                    TrayAction::Quit => {
+                        let _ = tray_tx.unbounded_send(Message::TrayQuit);
+                    }
+                }
+            })
+        };
+
+        let should_check_updates =
+            !opts.mock && !is_screenshot && controller.config().check_updates_on_startup;
         if should_check_updates {
             let update_tx = ui_tx.clone();
             thread::spawn(move || {
@@ -401,6 +413,7 @@ impl GainApp {
         let mut app = Self {
             controller,
             main_window: None,
+            screenshot_path: opts.screenshot_path,
             ui_tx,
             ui_rx_holder: EventStreamHolder(Arc::new(Mutex::new(Some(ui_rx)))),
             _tray: tray,
@@ -426,7 +439,7 @@ impl GainApp {
     }
 
     pub fn title(&self, _window: window::Id) -> String {
-        if self.controller.backend().is_mock() {
+        if self.controller.backend().is_mock() && self.screenshot_path.is_none() {
             "GainMixer (Mock)".to_string()
         } else {
             "GainMixer".to_string()
@@ -462,6 +475,10 @@ impl GainApp {
                 }) => Some(Message::DragCancel),
                 _ => None,
             }));
+        }
+
+        if self.screenshot_path.is_some() {
+            subs.push(window::open_events().map(Message::WindowOpened));
         }
 
         if self.main_window.is_some() && self.controller.config().minimize_to_tray {
@@ -934,6 +951,22 @@ impl GainApp {
                 self.save_timer_armed = false;
                 let _ = self.controller.flush_save_if_due();
                 self.arm_save_timer_if_dirty();
+            }
+            Message::WindowOpened(id) => {
+                if self.screenshot_path.is_some() && self.main_window == Some(id) {
+                    return window::screenshot(id).map(Message::ScreenshotCaptured);
+                }
+            }
+            Message::ScreenshotCaptured(shot) => {
+                if let Some(path) = self.screenshot_path.take() {
+                    match save_screenshot_png(&shot, &path) {
+                        Ok(()) => std::process::exit(0),
+                        Err(err) => {
+                            eprintln!("gain: failed to save screenshot to {}: {err}", path.display());
+                            std::process::exit(1);
+                        }
+                    }
+                }
             }
             Message::CloseRequested(id) => match self.controller.config().close_behavior {
                 CloseBehavior::MinimizeToTray => {
@@ -2223,7 +2256,7 @@ impl GainApp {
     }
 
     fn view_sessions<'a>(&'a self, report: &'a MatchReport) -> Element<'a, Message> {
-        let is_mock = self.controller.backend().is_mock();
+        let is_mock = self.controller.backend().is_mock() && self.screenshot_path.is_none();
         let mut rows_col = Column::new().width(Length::Fill);
         let sessions = self.controller.sessions();
 
@@ -2977,4 +3010,31 @@ impl GainApp {
             .style(theme::modal_backdrop)
             .into()
     }
+}
+
+fn save_screenshot_png(shot: &window::Screenshot, path: &Path) -> Result<(), String> {
+    let size = resvg::tiny_skia::IntSize::from_wh(shot.size.width, shot.size.height)
+        .ok_or_else(|| format!("invalid screenshot dimensions: {:?}", shot.size))?;
+
+    // `window::Screenshot` provides straight sRGB RGBA; `tiny_skia::Pixmap` expects premultiplied RGBA.
+    let mut premul = shot.rgba.to_vec();
+    for px in premul.as_chunks_mut::<4>().0 {
+        let a = px[3] as u16;
+        if a < 255 {
+            px[0] = ((px[0] as u16 * a + 127) / 255) as u8;
+            px[1] = ((px[1] as u16 * a + 127) / 255) as u8;
+            px[2] = ((px[2] as u16 * a + 127) / 255) as u8;
+        }
+    }
+
+    let pixmap = resvg::tiny_skia::Pixmap::from_vec(premul, size)
+        .ok_or_else(|| "screenshot buffer size mismatch".to_string())?;
+
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+
+    pixmap.save_png(path).map_err(|e| e.to_string())
 }

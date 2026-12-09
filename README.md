@@ -2,6 +2,8 @@
 
 GainMixer (`gain.exe`) is a lightweight Windows volume mixer written in Rust. It controls per-app audio via WASAPI, remembers volumes across launches, and lets you organize apps into priority-ordered rules and volume groups.
 
+![GainMixer](https://raw.githubusercontent.com/pedrofgodinho/gain/assets/screenshot.png)
+
 ## What it does
 
 - **Rule-based matching**: Match audio sessions by executable name/path wildcard (e.g. `javaw.exe`, `*steamapps*`) and/or window title substring. Rules are evaluated top to bottom, and the first match wins.
@@ -27,6 +29,7 @@ The binary is built at `target\release\gain.exe`.
 
 - `--tray` / `--minimized`: start directly in the system tray without opening the window.
 - `--mock`: run with a simulated audio backend for UI testing (does not touch Windows audio or your saved config).
+- `--screenshot <path>`: render the main window, save a PNG screenshot to `<path>`, and exit (typically combined with `--mock`).
 
 ## License
 

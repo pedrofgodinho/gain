@@ -1,0 +1,90 @@
+name: Update Screenshot
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/gain-ui/**"
+      - "crates/gain-core/src/mock.rs"
+      - ".github/workflows/screenshot.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-screenshot
+  cancel-in-progress: true
+
+jobs:
+  screenshot:
+    name: Capture & Publish README Screenshot
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build and capture screenshot
+        shell: pwsh
+        run: |
+          cargo build --release -p gain-ui
+          $outPath = Join-Path $env:RUNNER_TEMP "screenshot.png"
+          .\target\release\gain.exe --mock --screenshot $outPath
+          if (-not (Test-Path $outPath)) {
+            throw "Screenshot file was not generated at $outPath"
+          }
+
+      - name: Publish to assets branch
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $newImg = Join-Path $env:RUNNER_TEMP "screenshot.png"
+          $newHash = (Get-FileHash -Algorithm SHA256 -Path $newImg).Hash
+
+          $repoUrl = "https://x-access-token:$($env:GH_TOKEN)@github.com/${{ github.repository }}.git"
+          $workDir = Join-Path $env:RUNNER_TEMP "assets-branch"
+          if (Test-Path $workDir) {
+            Remove-Item -Recurse -Force $workDir
+          }
+          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+          Set-Location $workDir
+
+          git init -q
+          git remote add origin $repoUrl
+          git fetch --depth=1 origin assets 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            git checkout -q FETCH_HEAD -- screenshot.png 2>$null
+            if ($LASTEXITCODE -eq 0 -and (Test-Path "screenshot.png")) {
+              $oldHash = (Get-FileHash -Algorithm SHA256 -Path "screenshot.png").Hash
+              if ($oldHash -eq $newHash) {
+                Write-Host "Screenshot unchanged ($newHash); skipping push."
+                exit 0
+              }
+            }
+          }
+
+          Set-Location $env:RUNNER_TEMP
+          Remove-Item -Recurse -Force $workDir
+          New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+          Set-Location $workDir
+          Copy-Item $newImg (Join-Path $workDir "screenshot.png")
+
+          git init -q
+          git checkout -q --orphan assets
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add screenshot.png
+          $shortSha = "${{ github.sha }}".Substring(0, 7)
+          git commit -q -m "Update README screenshot ($shortSha)"
+          git remote add origin $repoUrl
+          git push --force origin assets
+          Write-Host "Published updated assets/screenshot.png ($newHash)"

@@ -30,10 +30,13 @@ impl MockAudioBackend {
 
     /// Creates a mock backend pre-populated with representative running applications.
     pub fn with_sample_sessions() -> Self {
-        let mut backend = Self::new("Headphones (Realtek USB Audio)");
+        let mut backend = Self::new("Headphones");
         backend.simulate_launch("javaw.exe", "Minecraft 1.21.4 - Multiplayer");
+        backend.simulate_launch("eldenring.exe", "ELDEN RING");
+        backend.simulate_launch("Balatro.exe", "Balatro");
         backend.simulate_launch("javaw.exe", "IntelliJ IDEA — gain");
         backend.simulate_launch("Discord.exe", "#general - Discord");
+        backend.simulate_launch("ts3client_win64.exe", "TeamSpeak 3");
         backend.simulate_launch("Spotify.exe", "Spotify Premium");
         backend.simulate_launch("chrome.exe", "YouTube - Google Chrome");
         backend.pending_events.clear();
@@ -153,13 +156,14 @@ pub fn sample_mixer_config() -> MixerConfig {
     ];
 
     let java_other = rule("Java (Other)", "javaw.exe", "", 0.60);
-    let spotify = rule("Spotify", "Spotify.exe", "", 0.45);
-    let catch_all = rule("Everything Else", "", "", 0.80);
+    let spotify = rule("Spotify", "Spotify.exe", "", 0.45).with_scale(crate::VolumeScale::Linear);
+    let catch_all = rule("Everything Else", "", "", 0.50);
 
     MixerConfig {
+        master_volume: 0.80,
         items: vec![
             MixerItem::Group(Group::new(GroupId(1), "Games", 0.50, games)),
-            MixerItem::Group(Group::new(GroupId(2), "Voice & Comms", 0.80, comms)),
+            MixerItem::Group(Group::new(GroupId(2), "Voice & Comms", 1.0, comms)),
             MixerItem::Rule(java_other),
             MixerItem::Rule(spotify),
             MixerItem::Rule(catch_all),

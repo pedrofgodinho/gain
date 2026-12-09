@@ -8,6 +8,8 @@ mod tray;
 mod updater;
 mod widgets;
 
+use std::path::PathBuf;
+
 use app::{GainApp, LaunchOptions};
 use single_instance::SingleInstanceGuard;
 
@@ -15,13 +17,24 @@ fn main() -> iced::Result {
     let mut mock = false;
     let mut start_minimized = false;
     let mut quit_running = false;
+    let mut screenshot_path: Option<PathBuf> = None;
 
-    for arg in std::env::args().skip(1) {
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--mock" => mock = true,
             "--minimized" | "--tray" => start_minimized = true,
             "--quit" => quit_running = true,
-            _ => {}
+            "--screenshot" => {
+                if let Some(path) = args.next() {
+                    screenshot_path = Some(PathBuf::from(path));
+                }
+            }
+            other => {
+                if let Some(path) = other.strip_prefix("--screenshot=") {
+                    screenshot_path = Some(PathBuf::from(path));
+                }
+            }
         }
     }
 
@@ -32,13 +45,14 @@ fn main() -> iced::Result {
 
     let mut opts = LaunchOptions {
         mock,
-        start_minimized,
+        start_minimized: start_minimized && screenshot_path.is_none(),
+        screenshot_path,
         wake_event_raw: None,
         quit_event_raw: None,
     };
 
-    // Enforce single instance for live runs (allow `--mock` instances alongside live GainMixer).
-    let _instance_guard = if opts.mock {
+    // Enforce single instance for live runs (allow `--mock` / `--screenshot` alongside live GainMixer).
+    let _instance_guard = if opts.mock || opts.screenshot_path.is_some() {
         None
     } else {
         match SingleInstanceGuard::acquire() {
@@ -51,7 +65,11 @@ fn main() -> iced::Result {
         }
     };
 
-    iced::daemon(move || GainApp::boot(opts), GainApp::update, GainApp::view)
+    iced::daemon(
+        move || GainApp::boot(opts.clone()),
+        GainApp::update,
+        GainApp::view,
+    )
         .title(GainApp::title)
         .theme(GainApp::theme)
         .subscription(GainApp::subscription)
