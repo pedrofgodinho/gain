@@ -1511,18 +1511,12 @@ impl GainApp {
                         )
                     };
 
-                    let mut fold_row = Row::new()
+                    let fold_row = Row::new()
                         .spacing(6)
                         .width(Length::Fill)
                         .align_y(Alignment::Center)
                         .push(icons::chevron(!is_expanded, 12.0, theme::TEXT_MUTED))
                         .push(text(fold_label).size(11));
-
-                    if !is_expanded {
-                        fold_row = fold_row
-                            .push(Space::new().width(Length::Fill))
-                            .push(text("folded").size(10).font(Font::MONOSPACE).color(theme::TEXT_DIM));
-                    }
 
                     body_col = body_col.push(
                         button(fold_row)
