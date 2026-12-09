@@ -245,6 +245,7 @@ pub enum Message {
         in_group: bool,
         is_upper: bool,
     },
+    DragHoverListEnd,
     DragEnd,
     DragCancel,
 
@@ -659,6 +660,40 @@ impl GainApp {
                         }
                     }
                 }
+            }
+            Message::DragHoverListEnd => {
+                let Some(drag) = self.drag_state else {
+                    return Task::none();
+                };
+                let last_item = self.controller.config().items.last();
+                self.drop_target = match (drag.payload, last_item) {
+                    (DragPayload::Rule(_), Some(MixerItem::Group(g))) => Some(
+                        ActiveDropTarget::Rule(RuleDropTarget::AroundGroup(
+                            g.id,
+                            DropPosition::After,
+                        )),
+                    ),
+                    (DragPayload::Rule(drag_rid), Some(MixerItem::Rule(r)))
+                        if drag_rid != r.id =>
+                    {
+                        Some(ActiveDropTarget::Rule(RuleDropTarget::AroundRule(
+                            r.id,
+                            DropPosition::After,
+                        )))
+                    }
+                    (DragPayload::Group(drag_gid), Some(MixerItem::Group(g)))
+                        if drag_gid != g.id =>
+                    {
+                        Some(ActiveDropTarget::GroupAroundGroup(
+                            g.id,
+                            DropPosition::After,
+                        ))
+                    }
+                    (DragPayload::Group(_), Some(MixerItem::Rule(r))) => Some(
+                        ActiveDropTarget::GroupAroundRule(r.id, DropPosition::After),
+                    ),
+                    _ => None,
+                };
             }
             Message::DragEnd => {
                 if let (Some(drag), Some(target)) = (self.drag_state.take(), self.drop_target.take())
@@ -1408,23 +1443,40 @@ impl GainApp {
                         continue;
                     }
                     if let Some(eval) = report.evaluated_by_rule.get(&rule.id) {
-                        let is_drop_before = matches!(
+                        let is_rule_drop_before = matches!(
                             self.drop_target,
                             Some(ActiveDropTarget::Rule(RuleDropTarget::AroundRule(
                                 id,
                                 DropPosition::Before
-                            ))) | Some(ActiveDropTarget::GroupAroundRule(id, DropPosition::Before))
-                                if id == rule.id
+                            ))) if id == rule.id
                         );
-                        let is_drop_after = matches!(
+                        let is_rule_drop_after = matches!(
                             self.drop_target,
                             Some(ActiveDropTarget::Rule(RuleDropTarget::AroundRule(
                                 id,
                                 DropPosition::After
-                            ))) | Some(ActiveDropTarget::GroupAroundRule(id, DropPosition::After))
+                            ))) if id == rule.id
+                        );
+                        let is_group_drop_before = matches!(
+                            self.drop_target,
+                            Some(ActiveDropTarget::GroupAroundRule(id, DropPosition::Before))
                                 if id == rule.id
                         );
-                        let gap_h = if dragged_group_id.is_some() { 38.0 } else { 34.0 };
+                        let is_group_drop_after = matches!(
+                            self.drop_target,
+                            Some(ActiveDropTarget::GroupAroundRule(id, DropPosition::After))
+                                if id == rule.id
+                        );
+
+                        if is_group_drop_before {
+                            list_col = flush_standalone(
+                                list_col,
+                                &mut standalone_col,
+                                &mut standalone_count,
+                            );
+                            list_col = list_col.push(self.view_drop_gap(38.0, false));
+                        }
+
                         let mut col = standalone_col
                             .take()
                             .unwrap_or_else(|| Column::new().width(Length::Fill));
@@ -1434,22 +1486,42 @@ impl GainApp {
                                     .style(theme::divider),
                             );
                         }
-                        if is_drop_before {
-                            col = col.push(self.view_drop_gap(gap_h, true));
+                        if is_rule_drop_before {
+                            col = col.push(self.view_drop_gap(34.0, true));
                         }
                         col = col.push(self.view_rule_row(rule, eval, None, is_active));
-                        if is_drop_after {
-                            col = col.push(self.view_drop_gap(gap_h, true));
+                        if is_rule_drop_after {
+                            col = col.push(self.view_drop_gap(34.0, true));
                         }
                         standalone_col = Some(col);
                         standalone_count += 1;
                         rendered_count += 1;
+
+                        if is_group_drop_after {
+                            list_col = flush_standalone(
+                                list_col,
+                                &mut standalone_col,
+                                &mut standalone_count,
+                            );
+                            list_col = list_col.push(self.view_drop_gap(38.0, false));
+                        }
                     }
                 }
             }
         }
 
         list_col = flush_standalone(list_col, &mut standalone_col, &mut standalone_count);
+
+        if self.drag_state.is_some() && rendered_count > 0 {
+            let tail_zone: Element<'_, Message> = drop_zone(
+                Space::new().width(Length::Fill).height(Length::Fixed(64.0)),
+                true,
+                0.5,
+                |_| Message::DragHoverListEnd,
+            )
+            .into();
+            list_col = list_col.push(tail_zone);
+        }
 
         if rendered_count == 0 {
             let empty_msg = if !q.is_empty() {
@@ -1541,13 +1613,20 @@ impl GainApp {
         );
         let is_drop_after = matches!(
             self.drop_target,
-            Some(ActiveDropTarget::GroupAroundGroup(id, DropPosition::After))
+            Some(ActiveDropTarget::Rule(RuleDropTarget::AroundGroup(id, DropPosition::After)))
+                | Some(ActiveDropTarget::GroupAroundGroup(id, DropPosition::After))
                 if id == gid
         );
-        let is_drop_into = matches!(
+        let is_drop_into_header = matches!(
             self.drop_target,
             Some(ActiveDropTarget::Rule(RuleDropTarget::IntoGroup(id))) if id == gid
         );
+        let is_group_highlighted = is_drop_into_header
+            || matches!(
+                self.drop_target,
+                Some(ActiveDropTarget::Rule(RuleDropTarget::AroundRule(rid, _)))
+                    if group.rules.iter().any(|r| r.id == rid)
+            );
 
         let handle = drag_handle(move |cursor, grab_offset| Message::DragStart {
             payload: DragPayload::Group(gid),
@@ -1690,7 +1769,7 @@ impl GainApp {
             .padding([7, 10])
             .width(Length::Fill)
             .style(move |t| {
-                if is_drop_into {
+                if is_group_highlighted {
                     theme::group_header_drop_into(collapsed)(t)
                 } else {
                     theme::group_header(collapsed)(t)
@@ -1734,7 +1813,7 @@ impl GainApp {
             let mut body_col = Column::new().width(Length::Fill);
             let mut has_rows = false;
 
-            if is_drop_into {
+            if is_drop_into_header {
                 body_col = body_col.push(self.view_drop_gap(34.0, true));
                 has_rows = true;
             }
@@ -1859,7 +1938,7 @@ impl GainApp {
 
         let card = container(card_col)
             .width(Length::Fill)
-            .style(if is_drop_into {
+            .style(if is_group_highlighted {
                 theme::card_drop_into
             } else {
                 theme::card
