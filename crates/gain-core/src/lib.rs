@@ -13,5 +13,5 @@ pub use matcher::{
 pub use mock::{MockAudioBackend, sample_mixer_config};
 pub use model::{
     AudioSession, DropPosition, EffectiveVolume, EvaluatedRule, Group, GroupId, MatchReport,
-    MixerConfig, MixerItem, Rule, RuleDropTarget, RuleId, SessionId,
+    MixerConfig, MixerItem, Rule, RuleDropTarget, RuleId, SessionId, VolumeScale,
 };

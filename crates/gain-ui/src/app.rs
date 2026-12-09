@@ -11,7 +11,7 @@ use gain_audio_win::WindowsAudioBackend;
 use gain_core::{
     AudioBackend, AudioCommand, AudioEvent, AudioSession, DropPosition, EvaluatedRule, Group,
     GroupId, MatchReport, MixerItem, MockAudioBackend, Rule, RuleDropTarget, RuleId, SessionId,
-    sample_mixer_config,
+    VolumeScale, sample_mixer_config,
 };
 use iced::alignment::{Horizontal, Vertical};
 use iced::futures::channel::mpsc as futures_mpsc;
@@ -182,10 +182,12 @@ pub enum ModalState {
         exe_pattern: String,
         title_contains: String,
         group_id: Option<GroupId>,
+        scale: VolumeScale,
     },
     GroupEditor {
         editing_id: Option<GroupId>,
         name: String,
+        scale: VolumeScale,
         keep_rules_on_delete: bool,
     },
     SimulateLaunch {
@@ -214,11 +216,13 @@ pub enum Message {
 
     GroupVolumeChanged(GroupId, f32),
     ToggleGroupMute(GroupId),
+    ToggleGroupScale(GroupId),
     ToggleGroupCollapse(GroupId),
     ToggleInactiveFold(GroupId),
 
     RuleVolumeChanged(RuleId, f32),
     ToggleRuleMute(RuleId),
+    ToggleRuleScale(RuleId),
 
     DragStart {
         payload: DragPayload,
@@ -249,10 +253,12 @@ pub enum Message {
     RuleExeChanged(String),
     RuleTitleChanged(String),
     RuleGroupSelected(GroupOption),
+    RuleScaleSelected(VolumeScale),
     SaveRule,
     DeleteRule,
 
     GroupNameChanged(String),
+    GroupScaleSelected(VolumeScale),
     GroupKeepRulesToggled(bool),
     SaveGroup,
     DeleteGroup,
@@ -493,6 +499,10 @@ impl GainApp {
                 self.controller.toggle_group_mute(gid);
                 self.arm_save_timer_if_dirty();
             }
+            Message::ToggleGroupScale(gid) => {
+                self.controller.toggle_group_scale(gid);
+                self.arm_save_timer_if_dirty();
+            }
             Message::ToggleGroupCollapse(gid) => {
                 self.controller.toggle_group_collapse(gid);
                 self.arm_save_timer_if_dirty();
@@ -508,6 +518,10 @@ impl GainApp {
             }
             Message::ToggleRuleMute(rid) => {
                 self.controller.toggle_rule_mute(rid);
+                self.arm_save_timer_if_dirty();
+            }
+            Message::ToggleRuleScale(rid) => {
+                self.controller.toggle_rule_scale(rid);
                 self.arm_save_timer_if_dirty();
             }
             Message::DragStart {
@@ -623,6 +637,7 @@ impl GainApp {
                     exe_pattern: String::new(),
                     title_contains: String::new(),
                     group_id,
+                    scale: self.controller.config().default_volume_scale,
                 });
             }
             Message::OpenEditRuleModal(rid) => {
@@ -633,6 +648,7 @@ impl GainApp {
                         exe_pattern: rule.exe_pattern.clone(),
                         title_contains: rule.title_contains.clone(),
                         group_id,
+                        scale: rule.scale,
                     });
                 }
             }
@@ -653,6 +669,7 @@ impl GainApp {
                         exe_pattern: exe_name.to_string(),
                         title_contains: String::new(),
                         group_id: None,
+                        scale: self.controller.config().default_volume_scale,
                     });
                 }
             }
@@ -660,6 +677,7 @@ impl GainApp {
                 self.modal = Some(ModalState::GroupEditor {
                     editing_id: None,
                     name: String::new(),
+                    scale: self.controller.config().default_volume_scale,
                     keep_rules_on_delete: true,
                 });
             }
@@ -668,6 +686,7 @@ impl GainApp {
                     self.modal = Some(ModalState::GroupEditor {
                         editing_id: Some(gid),
                         name: group.name.clone(),
+                        scale: group.scale,
                         keep_rules_on_delete: true,
                     });
                 }
@@ -701,6 +720,11 @@ impl GainApp {
                     *group_id = opt.id;
                 }
             }
+            Message::RuleScaleSelected(next) => {
+                if let Some(ModalState::RuleEditor { scale, .. }) = &mut self.modal {
+                    *scale = next;
+                }
+            }
             Message::SaveRule => {
                 if let Some(ModalState::RuleEditor {
                     editing_id,
@@ -708,30 +732,42 @@ impl GainApp {
                     exe_pattern,
                     title_contains,
                     group_id,
+                    scale,
                 }) = self.modal.clone()
                 {
                     let trimmed_name = name.trim();
                     if trimmed_name.is_empty() {
                         return Task::none();
                     }
-                    let (id, volume, muted, last_seen) = if let Some(eid) = editing_id {
+                    let mut rule = if let Some(eid) = editing_id {
                         if let Some((existing, _)) = self.controller.config().find_rule(eid) {
-                            (eid, existing.volume, existing.muted, existing.last_seen)
+                            let mut updated = existing.clone();
+                            updated.name = trimmed_name.to_string();
+                            updated.exe_pattern = exe_pattern.trim().to_string();
+                            updated.title_contains = title_contains.trim().to_string();
+                            updated.set_scale_preserving_audible(scale);
+                            updated
                         } else {
-                            (eid, 0.80, false, None)
+                            Rule::new(
+                                eid,
+                                trimmed_name,
+                                exe_pattern.trim(),
+                                title_contains.trim(),
+                                0.80,
+                            )
+                            .with_scale(scale)
                         }
                     } else {
-                        (self.controller.config().next_rule_id(), 0.80, false, None)
+                        Rule::new(
+                            self.controller.config().next_rule_id(),
+                            trimmed_name,
+                            exe_pattern.trim(),
+                            title_contains.trim(),
+                            0.80,
+                        )
+                        .with_scale(scale)
                     };
-                    let rule = Rule {
-                        id,
-                        name: trimmed_name.to_string(),
-                        exe_pattern: exe_pattern.trim().to_string(),
-                        title_contains: title_contains.trim().to_string(),
-                        volume,
-                        muted,
-                        last_seen,
-                    };
+                    rule.volume = rule.volume.clamp(0.0, 1.0);
                     self.controller.upsert_rule(rule, group_id);
                     self.modal = None;
                     let _ = self.controller.flush_save_now();
@@ -753,6 +789,11 @@ impl GainApp {
                     *name = v;
                 }
             }
+            Message::GroupScaleSelected(next) => {
+                if let Some(ModalState::GroupEditor { scale, .. }) = &mut self.modal {
+                    *scale = next;
+                }
+            }
             Message::GroupKeepRulesToggled(keep) => {
                 if let Some(ModalState::GroupEditor {
                     keep_rules_on_delete,
@@ -764,15 +805,20 @@ impl GainApp {
             }
             Message::SaveGroup => {
                 if let Some(ModalState::GroupEditor {
-                    editing_id, name, ..
+                    editing_id,
+                    name,
+                    scale,
+                    ..
                 }) = self.modal.clone()
                 {
                     let trimmed = name.trim();
                     if !trimmed.is_empty() {
                         if let Some(gid) = editing_id {
                             self.controller.rename_group(gid, trimmed);
+                            self.controller.set_group_scale(gid, scale);
                         } else {
-                            self.controller.add_group(trimmed);
+                            let gid = self.controller.add_group(trimmed);
+                            self.controller.set_group_scale(gid, scale);
                         }
                         self.modal = None;
                         let _ = self.controller.flush_save_now();
@@ -1359,6 +1405,30 @@ impl GainApp {
             format!("{}%", group.volume_percent())
         };
 
+        let scale_btn = tooltip(
+            button(
+                text(group.scale.short_label())
+                    .size(10)
+                    .font(Font::MONOSPACE)
+                    .align_x(Horizontal::Center),
+            )
+            .width(28)
+            .height(22)
+            .padding(0)
+            .style(theme::subtle_icon_button)
+            .on_press(Message::ToggleGroupScale(gid)),
+            container(
+                text(match group.scale {
+                    VolumeScale::Logarithmic => "Logarithmic scale (click for linear)",
+                    VolumeScale::Linear => "Linear scale (click for logarithmic)",
+                })
+                .size(11),
+            )
+            .padding([4, 8])
+            .style(theme::tooltip_box),
+            tooltip::Position::Top,
+        );
+
         let add_rule_btn = button(text("+ Rule").size(11))
             .padding([3, 7])
             .style(theme::secondary_button)
@@ -1389,6 +1459,7 @@ impl GainApp {
                 })
                 .width(Length::Fixed(42.0))
                 .align_x(Horizontal::Right),
+            scale_btn,
             add_rule_btn,
             edit_group_btn,
         ]
@@ -1682,7 +1753,7 @@ impl GainApp {
             Some(if eval.effective.muted {
                 0.0
             } else {
-                eval.effective.volume
+                eval.effective_display
             })
         } else {
             None
@@ -1704,7 +1775,7 @@ impl GainApp {
                     .size(12)
                     .font(Font::MONOSPACE)
                     .color(name_color),
-                text(format!("({}%)", eval.effective.percent()))
+                text(format!("({}%)", eval.effective_display_percent()))
                     .size(11)
                     .font(Font::MONOSPACE)
                     .color(theme::TEXT_MUTED),
@@ -1723,6 +1794,30 @@ impl GainApp {
                 .into()
         };
 
+        let scale_btn = tooltip(
+            button(
+                text(rule.scale.short_label())
+                    .size(10)
+                    .font(Font::MONOSPACE)
+                    .align_x(Horizontal::Center),
+            )
+            .width(28)
+            .height(22)
+            .padding(0)
+            .style(theme::subtle_icon_button)
+            .on_press(Message::ToggleRuleScale(rid)),
+            container(
+                text(match rule.scale {
+                    VolumeScale::Logarithmic => "Logarithmic scale (click for linear)",
+                    VolumeScale::Linear => "Linear scale (click for logarithmic)",
+                })
+                .size(11),
+            )
+            .padding([4, 8])
+            .style(theme::tooltip_box),
+            tooltip::Position::Top,
+        );
+
         let edit_btn = button(icons::edit(12.0, theme::TEXT_MUTED))
             .width(24)
             .height(24)
@@ -1738,6 +1833,7 @@ impl GainApp {
                 name_with_tooltip,
                 slider,
                 readout,
+                scale_btn,
                 edit_btn,
             ]
             .spacing(7)
@@ -1818,7 +1914,7 @@ impl GainApp {
                     Some(if eval.effective.muted {
                         0.0
                     } else {
-                        eval.effective.volume
+                        eval.effective_display
                     })
                 } else {
                     None
@@ -2096,6 +2192,7 @@ impl GainApp {
                 exe_pattern,
                 title_contains,
                 group_id,
+                scale,
             } => {
                 let heading = if editing_id.is_some() {
                     "Edit Rule"
@@ -2201,6 +2298,25 @@ impl GainApp {
                                 .width(Length::Fill),
                         ]
                         .spacing(4),
+                        column![
+                            text("Volume Scale").size(11).color(theme::TEXT_MUTED),
+                            container(
+                                row![
+                                    button(text("Logarithmic").size(12))
+                                        .padding([5, 10])
+                                        .style(theme::tab_button(*scale == VolumeScale::Logarithmic))
+                                        .on_press(Message::RuleScaleSelected(VolumeScale::Logarithmic)),
+                                    button(text("Linear").size(12))
+                                        .padding([5, 10])
+                                        .style(theme::tab_button(*scale == VolumeScale::Linear))
+                                        .on_press(Message::RuleScaleSelected(VolumeScale::Linear)),
+                                ]
+                                .spacing(2),
+                            )
+                            .padding(3)
+                            .style(theme::segmented_bar),
+                        ]
+                        .spacing(4),
                         container(Space::new().height(1).width(Length::Fill)).style(theme::divider),
                         footer,
                     ]
@@ -2214,6 +2330,7 @@ impl GainApp {
             ModalState::GroupEditor {
                 editing_id,
                 name,
+                scale,
                 keep_rules_on_delete,
             } => {
                 let is_edit = editing_id.is_some();
@@ -2244,6 +2361,25 @@ impl GainApp {
                             .style(theme::input_style)
                             .on_input(Message::GroupNameChanged)
                             .on_submit(Message::SaveGroup),
+                    ]
+                    .spacing(4),
+                    column![
+                        text("Volume Scale").size(11).color(theme::TEXT_MUTED),
+                        container(
+                            row![
+                                button(text("Logarithmic").size(12))
+                                    .padding([5, 10])
+                                    .style(theme::tab_button(*scale == VolumeScale::Logarithmic))
+                                    .on_press(Message::GroupScaleSelected(VolumeScale::Logarithmic)),
+                                button(text("Linear").size(12))
+                                    .padding([5, 10])
+                                    .style(theme::tab_button(*scale == VolumeScale::Linear))
+                                    .on_press(Message::GroupScaleSelected(VolumeScale::Linear)),
+                            ]
+                            .spacing(2),
+                        )
+                        .padding(3)
+                        .style(theme::segmented_bar),
                     ]
                     .spacing(4),
                 ]

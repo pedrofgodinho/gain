@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gain_core::{Group, GroupId, MixerConfig, MixerItem, Rule, RuleId};
+use gain_core::{Group, GroupId, MixerConfig, MixerItem, Rule, RuleId, VolumeScale};
 
 /// Default debounce window for coalescing rapid config edits (such as slider drags).
 pub const DEFAULT_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -73,10 +73,20 @@ pub fn default_live_config() -> MixerConfig {
         master_volume: 1.0,
         master_muted: false,
         check_updates_on_startup: true,
+        default_volume_scale: VolumeScale::Logarithmic,
         items: vec![
-            MixerItem::Group(Group::new(GroupId(1), "Games", 1.0, Vec::new())),
-            MixerItem::Group(Group::new(GroupId(2), "Voice & Comms", 1.0, Vec::new())),
-            MixerItem::Rule(Rule::new(RuleId(1), "Everything Else", "", "", 1.0)),
+            MixerItem::Group(
+                Group::new(GroupId(1), "Games", 1.0, Vec::new())
+                    .with_scale(VolumeScale::Logarithmic),
+            ),
+            MixerItem::Group(
+                Group::new(GroupId(2), "Voice & Comms", 1.0, Vec::new())
+                    .with_scale(VolumeScale::Logarithmic),
+            ),
+            MixerItem::Rule(
+                Rule::new(RuleId(1), "Everything Else", "", "", 1.0)
+                    .with_scale(VolumeScale::Logarithmic),
+            ),
         ],
     }
 }
@@ -222,6 +232,7 @@ mod tests {
             master_volume: 0.65,
             master_muted: false,
             check_updates_on_startup: false,
+            default_volume_scale: VolumeScale::Logarithmic,
             items: vec![MixerItem::Group(group), MixerItem::Rule(catch_all)],
         };
 

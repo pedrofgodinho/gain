@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gain_core::{
     AudioBackend, AudioCommand, AudioEvent, AudioSession, DropPosition, GroupId, MatchReport,
-    MixerConfig, Rule, RuleDropTarget, RuleId, SessionId, back_calculate_rule_volume,
+    MixerConfig, Rule, RuleDropTarget, RuleId, SessionId, VolumeScale, back_calculate_rule_volume,
 };
 
 use crate::persistence::{ConfigStore, PersistenceError};
@@ -187,8 +187,15 @@ impl<B: AudioBackend> MixerController<B> {
             return;
         };
 
-        let new_rule_volume =
-            back_calculate_rule_volume(actual_volume, eval.group_volume, eval.rule_volume);
+        let group_info = eval
+            .group_volume
+            .zip(eval.group_scale);
+        let new_rule_volume = back_calculate_rule_volume(
+            actual_volume,
+            eval.rule_scale,
+            group_info,
+            eval.rule_volume,
+        );
         let group_muted = eval.group_muted.unwrap_or(false);
 
         let mut changed = false;
@@ -293,6 +300,37 @@ impl<B: AudioBackend> MixerController<B> {
         if self.config.check_updates_on_startup != enabled {
             self.config.check_updates_on_startup = enabled;
             self.mark_dirty();
+        }
+    }
+
+    pub fn set_default_volume_scale(&mut self, scale: VolumeScale) {
+        if self.config.default_volume_scale != scale {
+            self.config.default_volume_scale = scale;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn toggle_rule_scale(&mut self, rule_id: RuleId) {
+        if self.config.toggle_rule_scale(rule_id).is_some() {
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+    }
+
+    pub fn toggle_group_scale(&mut self, group_id: GroupId) {
+        if self.config.toggle_group_scale(group_id).is_some() {
+            self.mark_dirty();
+            self.reconcile_sessions();
+        }
+    }
+
+    pub fn set_group_scale(&mut self, group_id: GroupId, scale: VolumeScale) {
+        if let Some(group) = self.config.find_group_mut(group_id)
+            && group.scale != scale
+        {
+            group.set_scale_preserving_audible(scale);
+            self.mark_dirty();
+            self.reconcile_sessions();
         }
     }
 
@@ -508,12 +546,19 @@ mod tests {
             master_volume: 1.0,
             master_muted: false,
             check_updates_on_startup: true,
-            items: vec![MixerItem::Group(Group::new(
-                GroupId(1),
-                "Games",
-                0.5,
-                vec![Rule::new(RuleId(1), "Minecraft", "javaw.exe", "Minecraft", 0.5)],
-            ))],
+            default_volume_scale: VolumeScale::Logarithmic,
+            items: vec![MixerItem::Group(
+                Group::new(
+                    GroupId(1),
+                    "Games",
+                    0.5,
+                    vec![
+                        Rule::new(RuleId(1), "Minecraft", "javaw.exe", "Minecraft", 0.5)
+                            .with_scale(VolumeScale::Linear),
+                    ],
+                )
+                .with_scale(VolumeScale::Linear),
+            )],
         };
 
         let mut controller = MixerController::new(config, TestBackend::new(vec![]), None);
@@ -545,12 +590,19 @@ mod tests {
             master_volume: 1.0,
             master_muted: false,
             check_updates_on_startup: true,
-            items: vec![MixerItem::Group(Group::new(
-                GroupId(1),
-                "Games",
-                0.5,
-                vec![Rule::new(RuleId(1), "Chrome", "chrome.exe", "", 0.6)],
-            ))],
+            default_volume_scale: VolumeScale::Logarithmic,
+            items: vec![MixerItem::Group(
+                Group::new(
+                    GroupId(1),
+                    "Games",
+                    0.5,
+                    vec![
+                        Rule::new(RuleId(1), "Chrome", "chrome.exe", "", 0.6)
+                            .with_scale(VolumeScale::Linear),
+                    ],
+                )
+                .with_scale(VolumeScale::Linear),
+            )],
         };
 
         let sessions = vec![
@@ -603,6 +655,7 @@ mod tests {
             master_volume: 1.0,
             master_muted: false,
             check_updates_on_startup: true,
+            default_volume_scale: VolumeScale::Logarithmic,
             items: vec![MixerItem::Group(Group::new(
                 GroupId(1),
                 "Games",

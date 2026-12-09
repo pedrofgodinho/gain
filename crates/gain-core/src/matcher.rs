@@ -1,6 +1,6 @@
 //! Rule matching, wildcard evaluation, and multiplicative volume math.
 
-use crate::model::{AudioSession, EffectiveVolume, Rule};
+use crate::model::{AudioSession, EffectiveVolume, Rule, VolumeScale};
 
 /// Case-insensitive wildcard matcher supporting `*` (matches zero or more characters).
 ///
@@ -67,21 +67,23 @@ pub fn rule_matches_session(rule: &Rule, session: &AudioSession) -> bool {
         .contains(&title_filter.to_lowercase())
 }
 
-/// Computes the effective WASAPI output volume and mute state for a rule,
-/// optionally multiplied by its parent group's volume and mute state.
+/// Computes the effective linear WASAPI output volume and mute state for a rule,
+/// converting slider positions according to each item's [`VolumeScale`] and optionally
+/// multiplying by its parent group's linear attenuation and mute state.
 pub fn compute_effective_volume(
     rule_volume: f32,
+    rule_scale: VolumeScale,
     rule_muted: bool,
-    group: Option<(f32, bool)>,
+    group: Option<(f32, VolumeScale, bool)>,
 ) -> EffectiveVolume {
-    let rv = rule_volume.clamp(0.0, 1.0);
+    let rv = rule_scale.to_linear(rule_volume);
     match group {
         None => EffectiveVolume {
             volume: if rule_muted { 0.0 } else { rv },
             muted: rule_muted,
         },
-        Some((group_volume, group_muted)) => {
-            let gv = group_volume.clamp(0.0, 1.0);
+        Some((group_volume, group_scale, group_muted)) => {
+            let gv = group_scale.to_linear(group_volume);
             let muted = rule_muted || group_muted;
             EffectiveVolume {
                 volume: if muted { 0.0 } else { (rv * gv).clamp(0.0, 1.0) },
@@ -91,21 +93,31 @@ pub fn compute_effective_volume(
     }
 }
 
-/// Back-calculates a rule's own volume when an external volume change occurs in Windows.
+/// Back-calculates a rule's own slider position (in `rule_scale` space) when an
+/// external linear volume change occurs in Windows WASAPI.
 ///
-/// For a grouped rule, divides `actual_volume` by `group_volume` and clamps to `0.0..=1.0`.
-/// If `group_volume` is zero (or near zero), preserves `current_rule_volume` to avoid division by zero.
+/// For a grouped rule, divides `actual_linear` by the parent group's linear attenuation
+/// and converts back into `rule_scale`. If the group's linear attenuation is zero (or
+/// near zero), preserves `current_rule_volume` to avoid division by zero.
 pub fn back_calculate_rule_volume(
-    actual_volume: f32,
-    group_volume: Option<f32>,
+    actual_linear: f32,
+    rule_scale: VolumeScale,
+    group: Option<(f32, VolumeScale)>,
     current_rule_volume: f32,
 ) -> f32 {
-    let actual = actual_volume.clamp(0.0, 1.0);
-    match group_volume {
+    let actual = actual_linear.clamp(0.0, 1.0);
+    let rule_linear = match group {
         None => actual,
-        Some(gv) if gv > 1e-4 => (actual / gv).clamp(0.0, 1.0),
-        Some(_) => current_rule_volume.clamp(0.0, 1.0),
-    }
+        Some((gv, gs)) => {
+            let g_lin = gs.to_linear(gv);
+            if g_lin > 1e-4 {
+                (actual / g_lin).clamp(0.0, 1.0)
+            } else {
+                return current_rule_volume.clamp(0.0, 1.0);
+            }
+        }
+    };
+    rule_scale.from_linear(rule_linear)
 }
 
 #[cfg(test)]
@@ -150,25 +162,105 @@ mod tests {
 
     #[test]
     fn multiplicative_math_and_mute_propagation() {
-        let eff = compute_effective_volume(0.5, false, Some((0.5, false)));
+        let eff = compute_effective_volume(
+            0.5,
+            VolumeScale::Linear,
+            false,
+            Some((0.5, VolumeScale::Linear, false)),
+        );
         assert_eq!(eff.percent(), 25);
         assert!(!eff.muted);
 
-        let group_muted = compute_effective_volume(0.5, false, Some((0.5, true)));
+        let group_muted = compute_effective_volume(
+            0.5,
+            VolumeScale::Linear,
+            false,
+            Some((0.5, VolumeScale::Linear, true)),
+        );
         assert_eq!(group_muted.percent(), 0);
         assert!(group_muted.muted);
 
-        let rule_muted = compute_effective_volume(0.5, true, Some((0.8, false)));
+        let rule_muted = compute_effective_volume(
+            0.5,
+            VolumeScale::Linear,
+            true,
+            Some((0.8, VolumeScale::Linear, false)),
+        );
         assert_eq!(rule_muted.percent(), 0);
         assert!(rule_muted.muted);
     }
 
     #[test]
+    fn logarithmic_and_mixed_group_rule_math() {
+        // Log rule (50% -> 0.25 linear) inside Log group (50% -> 0.25 linear) => 0.0625 linear
+        let log_log = compute_effective_volume(
+            0.5,
+            VolumeScale::Logarithmic,
+            false,
+            Some((0.5, VolumeScale::Logarithmic, false)),
+        );
+        assert!((log_log.volume - 0.0625).abs() < 1e-5);
+
+        // Linear rule (50% -> 0.5) inside Log group (50% -> 0.25) => 0.125 linear
+        let lin_in_log = compute_effective_volume(
+            0.5,
+            VolumeScale::Linear,
+            false,
+            Some((0.5, VolumeScale::Logarithmic, false)),
+        );
+        assert!((lin_in_log.volume - 0.125).abs() < 1e-5);
+
+        // Toggling scale preserves audible WASAPI linear volume cleanly.
+        let mut rule = Rule::new(RuleId(1), "App", "app.exe", "", 0.5)
+            .with_scale(VolumeScale::Logarithmic);
+        let before = rule.scale.to_linear(rule.volume);
+        rule.set_scale_preserving_audible(VolumeScale::Linear);
+        assert!((rule.volume - 0.25).abs() < 1e-5);
+        assert!((rule.scale.to_linear(rule.volume) - before).abs() < 1e-5);
+        rule.set_scale_preserving_audible(VolumeScale::Logarithmic);
+        assert!((rule.volume - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
     fn back_calculation_handles_zero_group() {
-        assert!((back_calculate_rule_volume(0.25, Some(0.5), 0.5) - 0.5).abs() < 1e-5);
-        assert!((back_calculate_rule_volume(0.8, Some(0.5), 0.5) - 1.0).abs() < 1e-5);
-        assert!((back_calculate_rule_volume(0.4, Some(0.0), 0.65) - 0.65).abs() < 1e-5);
-        assert!((back_calculate_rule_volume(0.4, None, 0.65) - 0.4).abs() < 1e-5);
+        assert!(
+            (back_calculate_rule_volume(
+                0.25,
+                VolumeScale::Linear,
+                Some((0.5, VolumeScale::Linear)),
+                0.5
+            ) - 0.5)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (back_calculate_rule_volume(
+                0.8,
+                VolumeScale::Linear,
+                Some((0.5, VolumeScale::Linear)),
+                0.5
+            ) - 1.0)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (back_calculate_rule_volume(
+                0.4,
+                VolumeScale::Linear,
+                Some((0.0, VolumeScale::Linear)),
+                0.65
+            ) - 0.65)
+                .abs()
+                < 1e-5
+        );
+        assert!(
+            (back_calculate_rule_volume(0.4, VolumeScale::Linear, None, 0.65) - 0.4).abs() < 1e-5
+        );
+        // Logarithmic standalone rule: 0.25 linear from Windows => 0.50 on log slider.
+        assert!(
+            (back_calculate_rule_volume(0.25, VolumeScale::Logarithmic, None, 0.8) - 0.5).abs()
+                < 1e-5
+        );
     }
 
     #[test]
@@ -177,6 +269,7 @@ mod tests {
             master_volume: 1.0,
             master_muted: false,
             check_updates_on_startup: true,
+            default_volume_scale: VolumeScale::Logarithmic,
             items: vec![
                 MixerItem::Group(Group::new(
                     GroupId(1),
@@ -200,6 +293,7 @@ mod tests {
         let hit = config.match_session(&mc).expect("should match Minecraft");
         assert_eq!(hit.rule_id, RuleId(1));
         assert_eq!(hit.priority, 1);
-        assert_eq!(hit.effective.percent(), 25);
+        assert_eq!(hit.effective_display_percent(), 25);
+        assert!((hit.effective.volume - 0.0625).abs() < 1e-5);
     }
 }

@@ -88,6 +88,54 @@ fn default_true() -> bool {
     true
 }
 
+/// Slider scaling curve applied when mapping UI slider positions (`0.0..=1.0`)
+/// to Windows WASAPI linear amplitude (`ISimpleAudioVolume`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeScale {
+    /// Perceptual power-law taper (`x^2`), giving finer control at low volumes.
+    #[default]
+    Logarithmic,
+    /// Direct linear amplitude (`x`), matching Windows Volume Mixer percentages 1:1.
+    Linear,
+}
+
+impl VolumeScale {
+    /// Converts a UI slider position (`0.0..=1.0`) into linear WASAPI amplitude.
+    pub fn to_linear(self, slider: f32) -> f32 {
+        let x = slider.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => x,
+            Self::Logarithmic => (x * x).clamp(0.0, 1.0),
+        }
+    }
+
+    /// Converts a linear WASAPI amplitude (`0.0..=1.0`) into this scale's slider position.
+    pub fn from_linear(self, linear: f32) -> f32 {
+        let a = linear.clamp(0.0, 1.0);
+        match self {
+            Self::Linear => a,
+            Self::Logarithmic => a.sqrt().clamp(0.0, 1.0),
+        }
+    }
+
+    /// Returns the opposite volume scale.
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Logarithmic => Self::Linear,
+            Self::Linear => Self::Logarithmic,
+        }
+    }
+
+    /// Short monospace label for compact mixer row toggles.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Logarithmic => "log",
+            Self::Linear => "lin",
+        }
+    }
+}
+
 /// A rule that matches audio sessions by executable pattern and/or window title.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
@@ -101,9 +149,12 @@ pub struct Rule {
     /// Empty matches any title.
     #[serde(default)]
     pub title_contains: String,
-    /// Rule's own volume in `0.0..=1.0`.
+    /// Rule's own slider position in `0.0..=1.0` (interpreted according to `scale`).
     #[serde(default = "default_volume")]
     pub volume: f32,
+    /// Scaling curve for this rule's slider.
+    #[serde(default)]
+    pub scale: VolumeScale,
     #[serde(default)]
     pub muted: bool,
     /// Unix timestamp (seconds) when this rule last matched a live session.
@@ -125,8 +176,24 @@ impl Rule {
             exe_pattern: exe_pattern.into(),
             title_contains: title_contains.into(),
             volume: volume.clamp(0.0, 1.0),
+            scale: VolumeScale::Logarithmic,
             muted: false,
             last_seen: None,
+        }
+    }
+
+    pub fn with_scale(mut self, scale: VolumeScale) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Switches this rule's slider scale while converting `self.volume` so the
+    /// audible WASAPI linear amplitude stays unchanged.
+    pub fn set_scale_preserving_audible(&mut self, next: VolumeScale) {
+        if self.scale != next {
+            let linear = self.scale.to_linear(self.volume);
+            self.scale = next;
+            self.volume = next.from_linear(linear);
         }
     }
 
@@ -175,9 +242,12 @@ impl Rule {
 pub struct Group {
     pub id: GroupId,
     pub name: String,
-    /// Group multiplier in `0.0..=1.0`.
+    /// Group multiplier slider position in `0.0..=1.0` (interpreted according to `scale`).
     #[serde(default = "default_volume")]
     pub volume: f32,
+    /// Scaling curve for this group's slider.
+    #[serde(default)]
+    pub scale: VolumeScale,
     #[serde(default)]
     pub muted: bool,
     #[serde(default)]
@@ -192,9 +262,25 @@ impl Group {
             id,
             name: name.into(),
             volume: volume.clamp(0.0, 1.0),
+            scale: VolumeScale::Logarithmic,
             muted: false,
             collapsed: false,
             rules,
+        }
+    }
+
+    pub fn with_scale(mut self, scale: VolumeScale) -> Self {
+        self.scale = scale;
+        self
+    }
+
+    /// Switches this group's slider scale while converting `self.volume` so the
+    /// audible WASAPI linear attenuation stays unchanged.
+    pub fn set_scale_preserving_audible(&mut self, next: VolumeScale) {
+        if self.scale != next {
+            let linear = self.scale.to_linear(self.volume);
+            self.scale = next;
+            self.volume = next.from_linear(linear);
         }
     }
 
@@ -221,10 +307,26 @@ pub struct EvaluatedRule {
     pub group_name: Option<String>,
     pub priority: usize,
     pub rule_volume: f32,
+    pub rule_scale: VolumeScale,
     pub rule_muted: bool,
     pub group_volume: Option<f32>,
+    pub group_scale: Option<VolumeScale>,
     pub group_muted: Option<bool>,
+    /// Linear WASAPI output volume and mute state.
     pub effective: EffectiveVolume,
+    /// Effective output volume mapped into the rule's own `rule_scale` slider space (`0.0..=1.0`).
+    pub effective_display: f32,
+}
+
+impl EvaluatedRule {
+    /// Effective output percentage in the rule's own slider scale (`0..=100`), `0` when muted.
+    pub fn effective_display_percent(&self) -> u8 {
+        if self.effective.muted {
+            0
+        } else {
+            (self.effective_display.clamp(0.0, 1.0) * 100.0).round() as u8
+        }
+    }
 }
 
 /// Result of matching all live audio sessions against a [`MixerConfig`].
@@ -265,6 +367,8 @@ pub struct MixerConfig {
     #[serde(default = "default_true")]
     pub check_updates_on_startup: bool,
     #[serde(default)]
+    pub default_volume_scale: VolumeScale,
+    #[serde(default)]
     pub items: Vec<MixerItem>,
 }
 
@@ -274,6 +378,7 @@ impl Default for MixerConfig {
             master_volume: 1.0,
             master_muted: false,
             check_updates_on_startup: true,
+            default_volume_scale: VolumeScale::Logarithmic,
             items: Vec::new(),
         }
     }
@@ -430,7 +535,7 @@ impl MixerConfig {
 
     pub fn add_group(&mut self, name: impl Into<String>) -> GroupId {
         let id = self.next_group_id();
-        let group = Group::new(id, name, 1.0, Vec::new());
+        let group = Group::new(id, name, 1.0, Vec::new()).with_scale(self.default_volume_scale);
         // Insert before a trailing catch-all rule if one exists at the bottom.
         if let Some(MixerItem::Rule(last)) = self.items.last()
             && last.is_catch_all()
@@ -441,6 +546,24 @@ impl MixerConfig {
             self.items.push(MixerItem::Group(group));
         }
         id
+    }
+
+    /// Toggles a rule's volume scale while converting its stored volume so the
+    /// audible linear WASAPI output does not change.
+    pub fn toggle_rule_scale(&mut self, id: RuleId) -> Option<VolumeScale> {
+        let rule = self.find_rule_mut(id)?;
+        let next = rule.scale.toggle();
+        rule.set_scale_preserving_audible(next);
+        Some(next)
+    }
+
+    /// Toggles a group's volume scale while converting its stored volume so the
+    /// audible linear WASAPI output does not change.
+    pub fn toggle_group_scale(&mut self, id: GroupId) -> Option<VolumeScale> {
+        let group = self.find_group_mut(id)?;
+        let next = group.scale.toggle();
+        group.set_scale_preserving_audible(next);
+        Some(next)
     }
 
     /// Creates a new rule or updates an existing rule, optionally moving it to `target_group`.
@@ -622,9 +745,15 @@ impl MixerConfig {
                     for rule in &group.rules {
                         let effective = compute_effective_volume(
                             rule.volume,
+                            rule.scale,
                             rule.muted,
-                            Some((group.volume, group.muted)),
+                            Some((group.volume, group.scale, group.muted)),
                         );
+                        let effective_display = if effective.muted {
+                            0.0
+                        } else {
+                            rule.scale.from_linear(effective.volume)
+                        };
                         out.push(EvaluatedRule {
                             rule_id: rule.id,
                             rule_name: rule.name.clone(),
@@ -633,16 +762,25 @@ impl MixerConfig {
                             group_name: Some(group.name.clone()),
                             priority,
                             rule_volume: rule.volume,
+                            rule_scale: rule.scale,
                             rule_muted: rule.muted,
                             group_volume: Some(group.volume),
+                            group_scale: Some(group.scale),
                             group_muted: Some(group.muted),
                             effective,
+                            effective_display,
                         });
                         priority += 1;
                     }
                 }
                 MixerItem::Rule(rule) => {
-                    let effective = compute_effective_volume(rule.volume, rule.muted, None);
+                    let effective =
+                        compute_effective_volume(rule.volume, rule.scale, rule.muted, None);
+                    let effective_display = if effective.muted {
+                        0.0
+                    } else {
+                        rule.scale.from_linear(effective.volume)
+                    };
                     out.push(EvaluatedRule {
                         rule_id: rule.id,
                         rule_name: rule.name.clone(),
@@ -651,10 +789,13 @@ impl MixerConfig {
                         group_name: None,
                         priority,
                         rule_volume: rule.volume,
+                        rule_scale: rule.scale,
                         rule_muted: rule.muted,
                         group_volume: None,
+                        group_scale: None,
                         group_muted: None,
                         effective,
+                        effective_display,
                     });
                     priority += 1;
                 }
@@ -674,9 +815,15 @@ impl MixerConfig {
                         if rule_matches_session(rule, session) {
                             let effective = compute_effective_volume(
                                 rule.volume,
+                                rule.scale,
                                 rule.muted,
-                                Some((group.volume, group.muted)),
+                                Some((group.volume, group.scale, group.muted)),
                             );
+                            let effective_display = if effective.muted {
+                                0.0
+                            } else {
+                                rule.scale.from_linear(effective.volume)
+                            };
                             return Some(EvaluatedRule {
                                 rule_id: rule.id,
                                 rule_name: rule.name.clone(),
@@ -685,10 +832,13 @@ impl MixerConfig {
                                 group_name: Some(group.name.clone()),
                                 priority,
                                 rule_volume: rule.volume,
+                                rule_scale: rule.scale,
                                 rule_muted: rule.muted,
                                 group_volume: Some(group.volume),
+                                group_scale: Some(group.scale),
                                 group_muted: Some(group.muted),
                                 effective,
+                                effective_display,
                             });
                         }
                         priority += 1;
@@ -696,7 +846,13 @@ impl MixerConfig {
                 }
                 MixerItem::Rule(rule) => {
                     if rule_matches_session(rule, session) {
-                        let effective = compute_effective_volume(rule.volume, rule.muted, None);
+                        let effective =
+                            compute_effective_volume(rule.volume, rule.scale, rule.muted, None);
+                        let effective_display = if effective.muted {
+                            0.0
+                        } else {
+                            rule.scale.from_linear(effective.volume)
+                        };
                         return Some(EvaluatedRule {
                             rule_id: rule.id,
                             rule_name: rule.name.clone(),
@@ -705,10 +861,13 @@ impl MixerConfig {
                             group_name: None,
                             priority,
                             rule_volume: rule.volume,
+                            rule_scale: rule.scale,
                             rule_muted: rule.muted,
                             group_volume: None,
+                            group_scale: None,
                             group_muted: None,
                             effective,
+                            effective_display,
                         });
                     }
                     priority += 1;
