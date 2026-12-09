@@ -289,6 +289,8 @@ pub enum Message {
 
     // Settings modal events
     SettingsDefaultScaleChanged(VolumeScale),
+    SettingsDefaultRuleVolumeChanged(f32),
+    SettingsDefaultGroupVolumeChanged(f32),
     SettingsCheckUpdatesToggled(bool),
     OpenConfigFolder,
 }
@@ -749,6 +751,7 @@ impl GainApp {
                     if trimmed_name.is_empty() {
                         return Task::none();
                     }
+                    let default_vol = self.controller.config().default_rule_volume;
                     let mut rule = if let Some(eid) = editing_id {
                         if let Some((existing, _)) = self.controller.config().find_rule(eid) {
                             let mut updated = existing.clone();
@@ -763,7 +766,7 @@ impl GainApp {
                                 trimmed_name,
                                 exe_pattern.trim(),
                                 title_contains.trim(),
-                                0.80,
+                                default_vol,
                             )
                             .with_scale(scale)
                         }
@@ -773,7 +776,7 @@ impl GainApp {
                             trimmed_name,
                             exe_pattern.trim(),
                             title_contains.trim(),
-                            0.80,
+                            default_vol,
                         )
                         .with_scale(scale)
                     };
@@ -973,6 +976,14 @@ impl GainApp {
             Message::SettingsDefaultScaleChanged(scale) => {
                 self.controller.set_default_volume_scale(scale);
                 let _ = self.controller.flush_save_now();
+            }
+            Message::SettingsDefaultRuleVolumeChanged(v) => {
+                self.controller.set_default_rule_volume(v);
+                self.arm_save_timer_if_dirty();
+            }
+            Message::SettingsDefaultGroupVolumeChanged(v) => {
+                self.controller.set_default_group_volume(v);
+                self.arm_save_timer_if_dirty();
             }
             Message::SettingsCheckUpdatesToggled(enabled) => {
                 self.controller.set_check_updates_on_startup(enabled);
@@ -2601,6 +2612,8 @@ impl GainApp {
             ModalState::Settings => {
                 let cfg = self.controller.config();
                 let default_scale = cfg.default_volume_scale;
+                let default_rule_vol = cfg.default_rule_volume;
+                let default_group_vol = cfg.default_group_volume;
                 let check_updates = cfg.check_updates_on_startup;
 
                 container(
@@ -2645,6 +2658,49 @@ impl GainApp {
                             .style(theme::segmented_bar),
                         ]
                         .spacing(6),
+                        column![
+                            row![
+                                text("Default Rule Volume")
+                                    .size(12)
+                                    .color(theme::TEXT_MUTED)
+                                    .width(Length::Fixed(135.0)),
+                                dual_slider(
+                                    default_rule_vol,
+                                    None,
+                                    false,
+                                    Message::SettingsDefaultRuleVolumeChanged,
+                                ),
+                                text(format!("{}%", (default_rule_vol * 100.0).round() as u8))
+                                    .size(12)
+                                    .font(Font::MONOSPACE)
+                                    .color(theme::TEXT)
+                                    .width(Length::Fixed(40.0))
+                                    .align_x(Horizontal::Right),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            row![
+                                text("Default Group Volume")
+                                    .size(12)
+                                    .color(theme::TEXT_MUTED)
+                                    .width(Length::Fixed(135.0)),
+                                dual_slider(
+                                    default_group_vol,
+                                    None,
+                                    false,
+                                    Message::SettingsDefaultGroupVolumeChanged,
+                                ),
+                                text(format!("{}%", (default_group_vol * 100.0).round() as u8))
+                                    .size(12)
+                                    .font(Font::MONOSPACE)
+                                    .color(theme::TEXT)
+                                    .width(Length::Fixed(40.0))
+                                    .align_x(Horizontal::Right),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        ]
+                        .spacing(8),
                         container(Space::new().height(1).width(Length::Fill))
                             .style(theme::divider),
                         row![

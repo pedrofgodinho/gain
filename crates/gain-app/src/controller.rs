@@ -310,6 +310,22 @@ impl<B: AudioBackend> MixerController<B> {
         }
     }
 
+    pub fn set_default_rule_volume(&mut self, volume: f32) {
+        let v = volume.clamp(0.0, 1.0);
+        if (self.config.default_rule_volume - v).abs() > f32::EPSILON {
+            self.config.default_rule_volume = v;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_default_group_volume(&mut self, volume: f32) {
+        let v = volume.clamp(0.0, 1.0);
+        if (self.config.default_group_volume - v).abs() > f32::EPSILON {
+            self.config.default_group_volume = v;
+            self.mark_dirty();
+        }
+    }
+
     pub fn toggle_rule_scale(&mut self, rule_id: RuleId) {
         if self.config.toggle_rule_scale(rule_id).is_some() {
             self.mark_dirty();
@@ -547,6 +563,8 @@ mod tests {
             master_muted: false,
             check_updates_on_startup: true,
             default_volume_scale: VolumeScale::Logarithmic,
+            default_rule_volume: 1.0,
+            default_group_volume: 1.0,
             items: vec![MixerItem::Group(
                 Group::new(
                     GroupId(1),
@@ -591,6 +609,8 @@ mod tests {
             master_muted: false,
             check_updates_on_startup: true,
             default_volume_scale: VolumeScale::Logarithmic,
+            default_rule_volume: 1.0,
+            default_group_volume: 1.0,
             items: vec![MixerItem::Group(
                 Group::new(
                     GroupId(1),
@@ -656,6 +676,8 @@ mod tests {
             master_muted: false,
             check_updates_on_startup: true,
             default_volume_scale: VolumeScale::Logarithmic,
+            default_rule_volume: 1.0,
+            default_group_volume: 1.0,
             items: vec![MixerItem::Group(Group::new(
                 GroupId(1),
                 "Games",

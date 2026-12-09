@@ -368,6 +368,10 @@ pub struct MixerConfig {
     pub check_updates_on_startup: bool,
     #[serde(default)]
     pub default_volume_scale: VolumeScale,
+    #[serde(default = "default_volume")]
+    pub default_rule_volume: f32,
+    #[serde(default = "default_volume")]
+    pub default_group_volume: f32,
     #[serde(default)]
     pub items: Vec<MixerItem>,
 }
@@ -379,6 +383,8 @@ impl Default for MixerConfig {
             master_muted: false,
             check_updates_on_startup: true,
             default_volume_scale: VolumeScale::Logarithmic,
+            default_rule_volume: 1.0,
+            default_group_volume: 1.0,
             items: Vec::new(),
         }
     }
@@ -535,7 +541,8 @@ impl MixerConfig {
 
     pub fn add_group(&mut self, name: impl Into<String>) -> GroupId {
         let id = self.next_group_id();
-        let group = Group::new(id, name, 1.0, Vec::new()).with_scale(self.default_volume_scale);
+        let group = Group::new(id, name, self.default_group_volume, Vec::new())
+            .with_scale(self.default_volume_scale);
         // Insert before a trailing catch-all rule if one exists at the bottom.
         if let Some(MixerItem::Rule(last)) = self.items.last()
             && last.is_catch_all()

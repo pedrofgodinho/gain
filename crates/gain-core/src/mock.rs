@@ -161,6 +161,8 @@ pub fn sample_mixer_config() -> MixerConfig {
         master_muted: false,
         check_updates_on_startup: true,
         default_volume_scale: crate::VolumeScale::Logarithmic,
+        default_rule_volume: 1.0,
+        default_group_volume: 1.0,
         items: vec![
             MixerItem::Group(Group::new(GroupId(1), "Games", 0.50, games)),
             MixerItem::Group(Group::new(GroupId(2), "Voice & Comms", 0.80, comms)),
