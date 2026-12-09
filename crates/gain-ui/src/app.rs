@@ -672,12 +672,18 @@ impl GainApp {
                         .trim_end_matches(".exe")
                         .trim_end_matches(".EXE")
                         .to_string();
+                    let matched_group = self
+                        .controller
+                        .report()
+                        .match_by_session
+                        .get(&sid)
+                        .and_then(|eval| eval.group_id);
                     self.modal = Some(ModalState::RuleEditor {
                         editing_id: None,
                         name: clean_name,
                         exe_pattern: exe_name.to_string(),
                         title_contains: String::new(),
-                        group_id: None,
+                        group_id: matched_group,
                         scale: self.controller.config().default_volume_scale,
                     });
                 }
@@ -1458,15 +1464,24 @@ impl GainApp {
 
         let scale_btn = tooltip(
             button(
-                text(group.scale.short_label())
-                    .size(10)
-                    .font(Font::MONOSPACE)
-                    .align_x(Horizontal::Center),
+                row![
+                    icons::scale(
+                        group.scale == VolumeScale::Logarithmic,
+                        12.0,
+                        theme::TEXT_MUTED,
+                    ),
+                    text(group.scale.short_label())
+                        .size(11)
+                        .line_height(1.0)
+                        .font(Font::MONOSPACE),
+                ]
+                .spacing(4)
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
             )
-            .width(28)
-            .height(22)
-            .padding(0)
-            .style(theme::subtle_icon_button)
+            .height(24)
+            .padding([0, 7])
+            .style(theme::secondary_button)
             .on_press(Message::ToggleGroupScale(gid)),
             container(
                 text(match group.scale {
@@ -1480,10 +1495,15 @@ impl GainApp {
             tooltip::Position::Top,
         );
 
-        let add_rule_btn = button(text("+ Rule").size(11))
-            .padding([3, 7])
-            .style(theme::secondary_button)
-            .on_press(Message::OpenNewRuleModal(Some(gid)));
+        let add_rule_btn = button(
+            container(text("+ Rule").size(11).line_height(1.0))
+                .height(Length::Fill)
+                .align_y(Vertical::Center),
+        )
+        .height(24)
+        .padding([0, 7])
+        .style(theme::secondary_button)
+        .on_press(Message::OpenNewRuleModal(Some(gid)));
 
         let edit_group_btn = button(icons::edit(12.0, theme::TEXT_MUTED))
             .width(24)
@@ -1847,15 +1867,24 @@ impl GainApp {
 
         let scale_btn = tooltip(
             button(
-                text(rule.scale.short_label())
-                    .size(10)
-                    .font(Font::MONOSPACE)
-                    .align_x(Horizontal::Center),
+                row![
+                    icons::scale(
+                        rule.scale == VolumeScale::Logarithmic,
+                        12.0,
+                        theme::TEXT_MUTED,
+                    ),
+                    text(rule.scale.short_label())
+                        .size(11)
+                        .line_height(1.0)
+                        .font(Font::MONOSPACE),
+                ]
+                .spacing(4)
+                .height(Length::Fill)
+                .align_y(Alignment::Center),
             )
-            .width(28)
-            .height(22)
-            .padding(0)
-            .style(theme::subtle_icon_button)
+            .height(24)
+            .padding([0, 7])
+            .style(theme::secondary_button)
             .on_press(Message::ToggleRuleScale(rid)),
             container(
                 text(match rule.scale {
@@ -2172,14 +2201,17 @@ impl GainApp {
                         .style(theme::rule_match_chip),
                 );
 
-                if hit.is_some_and(|e| e.is_catch_all) {
-                    right_side = right_side.push(
-                        button(text("+ Rule").size(11))
-                            .padding([3, 7])
-                            .style(theme::link_button)
-                            .on_press(Message::PromoteSession(session.id)),
-                    );
-                }
+                right_side = right_side.push(
+                    button(
+                        container(text("+ Rule").size(11).line_height(1.0))
+                            .height(Length::Fill)
+                            .align_y(Vertical::Center),
+                    )
+                    .height(24)
+                    .padding([0, 7])
+                    .style(theme::secondary_button)
+                    .on_press(Message::PromoteSession(session.id)),
+                );
 
                 right_side = right_side.push(
                     text(eff_text)

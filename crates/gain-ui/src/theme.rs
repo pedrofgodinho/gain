@@ -377,21 +377,6 @@ pub fn danger_text_button(_theme: &Theme, status: button::Status) -> button::Sty
     }
 }
 
-pub fn link_button(_theme: &Theme, status: button::Status) -> button::Style {
-    button::Style {
-        background: match status {
-            button::Status::Hovered => Some(Background::Color(Color::from_rgba(0.306, 0.604, 0.945, 0.14))),
-            _ => None,
-        },
-        text_color: ACCENT,
-        border: Border {
-            radius: 5.0.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    }
-}
-
 pub fn input_style(_theme: &Theme, status: text_input::Status) -> text_input::Style {
     let border_color = match status {
         text_input::Status::Focused { .. } => ACCENT,
