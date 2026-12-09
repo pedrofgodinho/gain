@@ -24,6 +24,9 @@ jobs:
 
       - name: Cache Cargo registry and build
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-x64"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Resolve and validate version
         id: version
@@ -49,8 +52,8 @@ jobs:
       - name: Run clippy and workspace tests
         shell: pwsh
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo clippy --workspace --all-targets --release -- -D warnings
+          cargo test --workspace --release
 
       - name: Build release binary and icon
         shell: pwsh

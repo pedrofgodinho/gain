@@ -30,13 +30,18 @@ jobs:
 
       - name: Cache Cargo registry and build
         uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "windows-x64"
 
       - name: Build and capture screenshot
         shell: pwsh
         run: |
           cargo build --release -p gain-ui
           $outPath = Join-Path $env:RUNNER_TEMP "screenshot.png"
-          .\target\release\gain.exe --mock --screenshot $outPath
+          $proc = Start-Process -FilePath ".\target\release\gain.exe" -ArgumentList @("--mock", "--screenshot", $outPath) -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "gain.exe exited with code $($proc.ExitCode)"
+          }
           if (-not (Test-Path $outPath)) {
             throw "Screenshot file was not generated at $outPath"
           }
