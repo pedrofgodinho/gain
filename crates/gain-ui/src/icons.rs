@@ -13,6 +13,7 @@ const EDIT_SVG: &[u8] = include_bytes!("../assets/icons/edit.svg");
 const CHEVRON_RIGHT_SVG: &[u8] = include_bytes!("../assets/icons/chevron_right.svg");
 const CHEVRON_DOWN_SVG: &[u8] = include_bytes!("../assets/icons/chevron_down.svg");
 const CLOSE_SVG: &[u8] = include_bytes!("../assets/icons/close.svg");
+const SETTINGS_SVG: &[u8] = include_bytes!("../assets/icons/settings.svg");
 
 fn tinted_svg<'a, M: 'a>(bytes: &'static [u8], size: f32, color: Color) -> Element<'a, M> {
     svg(svg::Handle::from_memory(bytes))
@@ -48,6 +49,10 @@ pub fn edit<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
 
 pub fn close<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
     centered_svg(CLOSE_SVG, size, color)
+}
+
+pub fn settings<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    centered_svg(SETTINGS_SVG, size, color)
 }
 
 pub fn chevron<'a, M: 'a>(collapsed: bool, size: f32, color: Color) -> Element<'a, M> {

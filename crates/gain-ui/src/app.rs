@@ -202,6 +202,7 @@ pub enum ModalState {
     UpdateStatus {
         message: String,
     },
+    Settings,
 }
 
 #[derive(Debug, Clone)]
@@ -246,6 +247,7 @@ pub enum Message {
     PromoteSession(SessionId),
     OpenNewGroupModal,
     OpenEditGroupModal(GroupId),
+    OpenSettingsModal,
     OpenSimulateLaunchModal,
     CloseModal,
 
@@ -284,6 +286,11 @@ pub enum Message {
     UpdateDontAskToggled(bool),
     OpenUpdateReleases,
     DismissUpdatePrompt,
+
+    // Settings modal events
+    SettingsDefaultScaleChanged(VolumeScale),
+    SettingsCheckUpdatesToggled(bool),
+    OpenConfigFolder,
 }
 
 pub struct GainApp {
@@ -691,6 +698,9 @@ impl GainApp {
                     });
                 }
             }
+            Message::OpenSettingsModal => {
+                self.modal = Some(ModalState::Settings);
+            }
             Message::OpenSimulateLaunchModal => {
                 self.modal = Some(ModalState::SimulateLaunch {
                     exe: "app.exe".to_string(),
@@ -960,6 +970,23 @@ impl GainApp {
                     self.modal = None;
                 }
             }
+            Message::SettingsDefaultScaleChanged(scale) => {
+                self.controller.set_default_volume_scale(scale);
+                let _ = self.controller.flush_save_now();
+            }
+            Message::SettingsCheckUpdatesToggled(enabled) => {
+                self.controller.set_check_updates_on_startup(enabled);
+                let _ = self.controller.flush_save_now();
+            }
+            Message::OpenConfigFolder => {
+                let config_path = default_config_path();
+                if let Some(dir) = config_path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                    if let Some(dir_str) = dir.to_str() {
+                        updater::open_releases_page(dir_str);
+                    }
+                }
+            }
         }
         Task::none()
     }
@@ -1027,8 +1054,21 @@ impl GainApp {
                 .padding([5, 10])
                 .style(theme::primary_button)
                 .on_press(Message::OpenNewRuleModal(None)),
+            tooltip(
+                button(icons::settings(14.0, theme::TEXT_MUTED))
+                    .width(28)
+                    .height(28)
+                    .padding(0)
+                    .style(theme::subtle_icon_button)
+                    .on_press(Message::OpenSettingsModal),
+                container(text("Settings").size(11))
+                    .padding([4, 8])
+                    .style(theme::tooltip_box),
+                tooltip::Position::Bottom,
+            ),
         ]
-        .spacing(6);
+        .spacing(6)
+        .align_y(Alignment::Center);
 
         let top_bar = row![tabs, Space::new().width(Length::Fill), actions]
             .spacing(10)
@@ -2558,6 +2598,103 @@ impl GainApp {
             .width(Length::Fixed(340.0))
             .style(theme::modal_card)
             .into(),
+            ModalState::Settings => {
+                let cfg = self.controller.config();
+                let default_scale = cfg.default_volume_scale;
+                let check_updates = cfg.check_updates_on_startup;
+
+                container(
+                    column![
+                        row![
+                            text("Settings").size(14).color(theme::TEXT),
+                            Space::new().width(Length::Fill),
+                            button(icons::close(13.0, theme::TEXT_MUTED))
+                                .width(24)
+                                .height(24)
+                                .padding(0)
+                                .style(theme::subtle_icon_button)
+                                .on_press(Message::CloseModal),
+                        ]
+                        .align_y(Alignment::Center),
+                        column![
+                            text("Default Volume Scale (new rules & groups)")
+                                .size(11)
+                                .color(theme::TEXT_MUTED),
+                            container(
+                                row![
+                                    button(text("Logarithmic").size(12))
+                                        .padding([5, 10])
+                                        .style(theme::tab_button(
+                                            default_scale == VolumeScale::Logarithmic
+                                        ))
+                                        .on_press(Message::SettingsDefaultScaleChanged(
+                                            VolumeScale::Logarithmic
+                                        )),
+                                    button(text("Linear").size(12))
+                                        .padding([5, 10])
+                                        .style(theme::tab_button(
+                                            default_scale == VolumeScale::Linear
+                                        ))
+                                        .on_press(Message::SettingsDefaultScaleChanged(
+                                            VolumeScale::Linear
+                                        )),
+                                ]
+                                .spacing(2),
+                            )
+                            .padding(3)
+                            .style(theme::segmented_bar),
+                        ]
+                        .spacing(6),
+                        container(Space::new().height(1).width(Length::Fill))
+                            .style(theme::divider),
+                        row![
+                            checkbox(check_updates)
+                                .label("Check for updates on startup")
+                                .size(15)
+                                .text_size(12)
+                                .on_toggle(Message::SettingsCheckUpdatesToggled),
+                            Space::new().width(Length::Fill),
+                            button(text("Check Now").size(11))
+                                .padding([4, 9])
+                                .style(theme::secondary_button)
+                                .on_press(Message::TrayCheckUpdates),
+                        ]
+                        .align_y(Alignment::Center),
+                        container(Space::new().height(1).width(Length::Fill))
+                            .style(theme::divider),
+                        row![
+                            text("Configuration")
+                                .size(12)
+                                .color(theme::TEXT_MUTED),
+                            Space::new().width(Length::Fill),
+                            button(text("Open Config Folder").size(11))
+                                .padding([4, 9])
+                                .style(theme::secondary_button)
+                                .on_press(Message::OpenConfigFolder),
+                        ]
+                        .align_y(Alignment::Center),
+                        container(Space::new().height(1).width(Length::Fill))
+                            .style(theme::divider),
+                        row![
+                            text(format!("GainMixer v{}", env!("CARGO_PKG_VERSION")))
+                                .size(11)
+                                .font(Font::MONOSPACE)
+                                .color(theme::TEXT_DIM),
+                            Space::new().width(Length::Fill),
+                            button(text("Done").size(12))
+                                .padding([6, 14])
+                                .style(theme::primary_button)
+                                .on_press(Message::CloseModal),
+                        ]
+                        .align_y(Alignment::Center),
+                    ]
+                    .spacing(12),
+                )
+                .padding(16)
+                .width(Length::Fixed(390.0))
+                .style(theme::modal_card)
+                .into()
+            }
         };
 
         container(dialog)
