@@ -70,12 +70,6 @@ pub fn default_config_path() -> PathBuf {
 /// Starter configuration used on first launch when no config file exists yet.
 pub fn default_live_config() -> MixerConfig {
     MixerConfig {
-        master_volume: 1.0,
-        master_muted: false,
-        check_updates_on_startup: true,
-        default_volume_scale: VolumeScale::Logarithmic,
-        default_rule_volume: 1.0,
-        default_group_volume: 1.0,
         items: vec![
             MixerItem::Group(
                 Group::new(GroupId(1), "Games", 1.0, Vec::new())
@@ -90,6 +84,7 @@ pub fn default_live_config() -> MixerConfig {
                     .with_scale(VolumeScale::Logarithmic),
             ),
         ],
+        ..Default::default()
     }
 }
 
@@ -234,6 +229,8 @@ mod tests {
             master_volume: 0.65,
             master_muted: false,
             check_updates_on_startup: false,
+            minimize_to_tray: true,
+            close_behavior: gain_core::CloseBehavior::MinimizeToTray,
             default_volume_scale: VolumeScale::Logarithmic,
             default_rule_volume: 0.75,
             default_group_volume: 0.85,

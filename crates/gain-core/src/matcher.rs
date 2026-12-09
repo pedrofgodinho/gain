@@ -266,12 +266,6 @@ mod tests {
     #[test]
     fn top_to_bottom_priority_resolution() {
         let config = MixerConfig {
-            master_volume: 1.0,
-            master_muted: false,
-            check_updates_on_startup: true,
-            default_volume_scale: VolumeScale::Logarithmic,
-            default_rule_volume: 1.0,
-            default_group_volume: 1.0,
             items: vec![
                 MixerItem::Group(Group::new(
                     GroupId(1),
@@ -282,6 +276,7 @@ mod tests {
                 MixerItem::Rule(Rule::new(RuleId(2), "Java (Other)", "javaw.exe", "", 0.6)),
                 MixerItem::Rule(Rule::new(RuleId(3), "Everything Else", "", "", 0.8)),
             ],
+            ..Default::default()
         };
 
         let mc = AudioSession {

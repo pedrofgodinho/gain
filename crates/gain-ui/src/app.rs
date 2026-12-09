@@ -9,9 +9,9 @@ use std::thread;
 use gain_app::{ConfigStore, MixerController, default_config_path, load_or_default};
 use gain_audio_win::WindowsAudioBackend;
 use gain_core::{
-    AudioBackend, AudioCommand, AudioEvent, AudioSession, DropPosition, EvaluatedRule, Group,
-    GroupId, MatchReport, MixerItem, MockAudioBackend, Rule, RuleDropTarget, RuleId, SessionId,
-    VolumeScale, sample_mixer_config,
+    AudioBackend, AudioCommand, AudioEvent, AudioSession, CloseBehavior, DropPosition,
+    EvaluatedRule, Group, GroupId, MatchReport, MixerItem, MockAudioBackend, Rule, RuleDropTarget,
+    RuleId, SessionId, VolumeScale, sample_mixer_config,
 };
 use iced::alignment::{Horizontal, Vertical};
 use iced::futures::channel::mpsc as futures_mpsc;
@@ -202,6 +202,10 @@ pub enum ModalState {
     UpdateStatus {
         message: String,
     },
+    ClosePrompt {
+        window_id: window::Id,
+        remember: bool,
+    },
     Settings,
 }
 
@@ -274,9 +278,16 @@ pub enum Message {
     BackendEvent,
     FlushConfigSave,
     CloseRequested(window::Id),
+    WindowCheckMinimized(window::Id),
+    WindowMinimizedResult(window::Id, Option<bool>),
     TrayOpen,
     TrayCheckUpdates,
     TrayQuit,
+
+    // Close confirmation modal events
+    ClosePromptRememberToggled(bool),
+    ClosePromptMinimizeToTray,
+    ClosePromptQuit,
 
     // Update notification modal events
     UpdateChecked {
@@ -291,6 +302,8 @@ pub enum Message {
     SettingsDefaultScaleChanged(VolumeScale),
     SettingsDefaultRuleVolumeChanged(f32),
     SettingsDefaultGroupVolumeChanged(f32),
+    SettingsMinimizeToTrayToggled(bool),
+    SettingsCloseBehaviorChanged(CloseBehavior),
     SettingsCheckUpdatesToggled(bool),
     OpenConfigFolder,
 }
@@ -451,7 +464,35 @@ impl GainApp {
             }));
         }
 
+        if self.main_window.is_some() && self.controller.config().minimize_to_tray {
+            subs.push(event::listen_with(|evt, _status, id| match evt {
+                Event::Window(window::Event::Resized(_) | window::Event::Unfocused) => {
+                    Some(Message::WindowCheckMinimized(id))
+                }
+                _ => None,
+            }));
+        }
+
         Subscription::batch(subs)
+    }
+
+    fn hide_window_to_tray(&mut self, id: window::Id) -> Task<Message> {
+        let _ = self.controller.flush_save_now();
+        if self.main_window == Some(id) {
+            self.main_window = None;
+            self.drag_state = None;
+            self.drop_target = None;
+            self.modal = None;
+        }
+        window::close(id)
+    }
+
+    fn quit_app(&mut self) -> ! {
+        let _ = self.controller.flush_save_now();
+        // Drop tray handle first so Shell_NotifyIconW removes the taskbar icon cleanly,
+        // then exit immediately so winit/iced daemon threads cannot keep the process alive.
+        self._tray.take();
+        std::process::exit(0);
     }
 
     fn open_or_focus_window(&mut self) -> Task<Message> {
@@ -894,16 +935,32 @@ impl GainApp {
                 let _ = self.controller.flush_save_if_due();
                 self.arm_save_timer_if_dirty();
             }
-            Message::CloseRequested(id) => {
-                let _ = self.controller.flush_save_now();
-                if self.main_window == Some(id) {
-                    self.main_window = None;
-                    self.drag_state = None;
-                    self.drop_target = None;
-                    self.modal = None;
+            Message::CloseRequested(id) => match self.controller.config().close_behavior {
+                CloseBehavior::MinimizeToTray => {
+                    return self.hide_window_to_tray(id);
                 }
-                return window::close(id);
+                CloseBehavior::Exit => {
+                    self.quit_app();
+                }
+                CloseBehavior::Ask => {
+                    self.modal = Some(ModalState::ClosePrompt {
+                        window_id: id,
+                        remember: false,
+                    });
+                }
+            },
+            Message::WindowCheckMinimized(id) => {
+                if self.main_window == Some(id) && self.controller.config().minimize_to_tray {
+                    return window::is_minimized(id)
+                        .map(move |minimized| Message::WindowMinimizedResult(id, minimized));
+                }
             }
+            Message::WindowMinimizedResult(id, Some(true)) => {
+                if self.main_window == Some(id) && self.controller.config().minimize_to_tray {
+                    return self.hide_window_to_tray(id);
+                }
+            }
+            Message::WindowMinimizedResult(_, _) => {}
             Message::TrayOpen => {
                 return self.open_or_focus_window();
             }
@@ -918,11 +975,33 @@ impl GainApp {
                 });
             }
             Message::TrayQuit => {
-                let _ = self.controller.flush_save_now();
-                // Drop tray handle first so Shell_NotifyIconW removes the taskbar icon cleanly,
-                // then exit immediately so winit/iced daemon threads cannot keep the process alive.
-                self._tray.take();
-                std::process::exit(0);
+                self.quit_app();
+            }
+            Message::ClosePromptRememberToggled(checked) => {
+                if let Some(ModalState::ClosePrompt { remember, .. }) = &mut self.modal {
+                    *remember = checked;
+                }
+            }
+            Message::ClosePromptMinimizeToTray => {
+                if let Some(ModalState::ClosePrompt {
+                    window_id,
+                    remember,
+                }) = self.modal.take()
+                {
+                    if remember {
+                        self.controller
+                            .set_close_behavior(CloseBehavior::MinimizeToTray);
+                    }
+                    return self.hide_window_to_tray(window_id);
+                }
+            }
+            Message::ClosePromptQuit => {
+                if let Some(ModalState::ClosePrompt { remember, .. }) = self.modal.take() {
+                    if remember {
+                        self.controller.set_close_behavior(CloseBehavior::Exit);
+                    }
+                    self.quit_app();
+                }
             }
             Message::UpdateChecked { manual, result } => match result {
                 UpdateCheckResult::Available { latest, url } => {
@@ -990,6 +1069,14 @@ impl GainApp {
             Message::SettingsDefaultGroupVolumeChanged(v) => {
                 self.controller.set_default_group_volume(v);
                 self.arm_save_timer_if_dirty();
+            }
+            Message::SettingsMinimizeToTrayToggled(enabled) => {
+                self.controller.set_minimize_to_tray(enabled);
+                let _ = self.controller.flush_save_now();
+            }
+            Message::SettingsCloseBehaviorChanged(behavior) => {
+                self.controller.set_close_behavior(behavior);
+                let _ = self.controller.flush_save_now();
             }
             Message::SettingsCheckUpdatesToggled(enabled) => {
                 self.controller.set_check_updates_on_startup(enabled);
@@ -2641,11 +2728,57 @@ impl GainApp {
             .width(Length::Fixed(340.0))
             .style(theme::modal_card)
             .into(),
+            ModalState::ClosePrompt { remember, .. } => container(
+                column![
+                    row![
+                        text("Close GainMixer").size(14).color(theme::TEXT),
+                        Space::new().width(Length::Fill),
+                        button(icons::close(13.0, theme::TEXT_MUTED))
+                            .width(24)
+                            .height(24)
+                            .padding(0)
+                            .style(theme::subtle_icon_button)
+                            .on_press(Message::CloseModal),
+                    ]
+                    .align_y(Alignment::Center),
+                    text("Minimize to the system tray or quit GainMixer?")
+                        .size(12)
+                        .color(theme::TEXT_MUTED),
+                    checkbox(*remember)
+                        .label("Remember my choice")
+                        .size(15)
+                        .text_size(12)
+                        .on_toggle(Message::ClosePromptRememberToggled),
+                    row![
+                        button(text("Cancel").size(12))
+                            .padding([6, 12])
+                            .style(theme::secondary_button)
+                            .on_press(Message::CloseModal),
+                        Space::new().width(Length::Fill),
+                        button(text("Quit").size(12))
+                            .padding([6, 12])
+                            .style(theme::secondary_button)
+                            .on_press(Message::ClosePromptQuit),
+                        button(text("Minimize to Tray").size(12))
+                            .padding([6, 14])
+                            .style(theme::primary_button)
+                            .on_press(Message::ClosePromptMinimizeToTray),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(12),
+            )
+            .padding(16)
+            .width(Length::Fixed(370.0))
+            .style(theme::modal_card)
+            .into(),
             ModalState::Settings => {
                 let cfg = self.controller.config();
                 let default_scale = cfg.default_volume_scale;
                 let default_rule_vol = cfg.default_rule_volume;
                 let default_group_vol = cfg.default_group_volume;
+                let minimize_to_tray = cfg.minimize_to_tray;
+                let close_behavior = cfg.close_behavior;
                 let check_updates = cfg.check_updates_on_startup;
 
                 container(
@@ -2661,10 +2794,11 @@ impl GainApp {
                                 .on_press(Message::CloseModal),
                         ]
                         .align_y(Alignment::Center),
-                        column![
-                            text("Default Volume Scale (new rules & groups)")
-                                .size(11)
+                        row![
+                            text("Default Volume Scale")
+                                .size(12)
                                 .color(theme::TEXT_MUTED),
+                            Space::new().width(Length::Fill),
                             container(
                                 row![
                                     button(text("Logarithmic").size(12))
@@ -2689,7 +2823,8 @@ impl GainApp {
                             .padding(3)
                             .style(theme::segmented_bar),
                         ]
-                        .spacing(6),
+                        .spacing(8)
+                        .align_y(Alignment::Center),
                         column![
                             row![
                                 text("Default Rule Volume")
@@ -2733,6 +2868,55 @@ impl GainApp {
                             .align_y(Alignment::Center),
                         ]
                         .spacing(8),
+                        container(Space::new().height(1).width(Length::Fill))
+                            .style(theme::divider),
+                        column![
+                            row![
+                                text("Close Button")
+                                    .size(12)
+                                    .color(theme::TEXT_MUTED),
+                                Space::new().width(Length::Fill),
+                                container(
+                                    row![
+                                        button(text("Ask").size(12))
+                                            .padding([5, 10])
+                                            .style(theme::tab_button(
+                                                close_behavior == CloseBehavior::Ask
+                                            ))
+                                            .on_press(Message::SettingsCloseBehaviorChanged(
+                                                CloseBehavior::Ask
+                                            )),
+                                        button(text("Minimize to Tray").size(12))
+                                            .padding([5, 10])
+                                            .style(theme::tab_button(
+                                                close_behavior == CloseBehavior::MinimizeToTray
+                                            ))
+                                            .on_press(Message::SettingsCloseBehaviorChanged(
+                                                CloseBehavior::MinimizeToTray
+                                            )),
+                                        button(text("Close").size(12))
+                                            .padding([5, 10])
+                                            .style(theme::tab_button(
+                                                close_behavior == CloseBehavior::Exit
+                                            ))
+                                            .on_press(Message::SettingsCloseBehaviorChanged(
+                                                CloseBehavior::Exit
+                                            )),
+                                    ]
+                                    .spacing(2),
+                                )
+                                .padding(3)
+                                .style(theme::segmented_bar),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                            checkbox(minimize_to_tray)
+                                .label("Minimize to tray")
+                                .size(15)
+                                .text_size(12)
+                                .on_toggle(Message::SettingsMinimizeToTrayToggled),
+                        ]
+                        .spacing(10),
                         container(Space::new().height(1).width(Length::Fill))
                             .style(theme::divider),
                         row![
@@ -2779,7 +2963,7 @@ impl GainApp {
                     .spacing(12),
                 )
                 .padding(16)
-                .width(Length::Fixed(390.0))
+                .width(Length::Fixed(410.0))
                 .style(theme::modal_card)
                 .into()
             }

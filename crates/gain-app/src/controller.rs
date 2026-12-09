@@ -303,6 +303,20 @@ impl<B: AudioBackend> MixerController<B> {
         }
     }
 
+    pub fn set_minimize_to_tray(&mut self, enabled: bool) {
+        if self.config.minimize_to_tray != enabled {
+            self.config.minimize_to_tray = enabled;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_close_behavior(&mut self, behavior: gain_core::CloseBehavior) {
+        if self.config.close_behavior != behavior {
+            self.config.close_behavior = behavior;
+            self.mark_dirty();
+        }
+    }
+
     pub fn set_default_volume_scale(&mut self, scale: VolumeScale) {
         if self.config.default_volume_scale != scale {
             self.config.default_volume_scale = scale;
@@ -559,12 +573,6 @@ mod tests {
     #[test]
     fn session_created_applies_effective_volume_and_updates_last_seen() {
         let config = MixerConfig {
-            master_volume: 1.0,
-            master_muted: false,
-            check_updates_on_startup: true,
-            default_volume_scale: VolumeScale::Logarithmic,
-            default_rule_volume: 1.0,
-            default_group_volume: 1.0,
             items: vec![MixerItem::Group(
                 Group::new(
                     GroupId(1),
@@ -577,6 +585,7 @@ mod tests {
                 )
                 .with_scale(VolumeScale::Linear),
             )],
+            ..Default::default()
         };
 
         let mut controller = MixerController::new(config, TestBackend::new(vec![]), None);
@@ -605,12 +614,6 @@ mod tests {
     #[test]
     fn external_volume_change_back_calculates_and_syncs_siblings() {
         let config = MixerConfig {
-            master_volume: 1.0,
-            master_muted: false,
-            check_updates_on_startup: true,
-            default_volume_scale: VolumeScale::Logarithmic,
-            default_rule_volume: 1.0,
-            default_group_volume: 1.0,
             items: vec![MixerItem::Group(
                 Group::new(
                     GroupId(1),
@@ -623,6 +626,7 @@ mod tests {
                 )
                 .with_scale(VolumeScale::Linear),
             )],
+            ..Default::default()
         };
 
         let sessions = vec![
@@ -672,18 +676,13 @@ mod tests {
     #[test]
     fn external_volume_change_preserves_rule_volume_when_group_is_zero() {
         let config = MixerConfig {
-            master_volume: 1.0,
-            master_muted: false,
-            check_updates_on_startup: true,
-            default_volume_scale: VolumeScale::Logarithmic,
-            default_rule_volume: 1.0,
-            default_group_volume: 1.0,
             items: vec![MixerItem::Group(Group::new(
                 GroupId(1),
                 "Games",
                 0.0,
                 vec![Rule::new(RuleId(1), "Minecraft", "javaw.exe", "", 0.65)],
             ))],
+            ..Default::default()
         };
 
         let sessions = vec![AudioSession {

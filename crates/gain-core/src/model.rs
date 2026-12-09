@@ -357,6 +357,19 @@ pub enum RuleDropTarget {
     AroundRule(RuleId, DropPosition),
 }
 
+/// Action taken when the user clicks the main window's close (`X`) button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseBehavior {
+    /// Prompt the user to choose between minimizing to tray or quitting.
+    #[default]
+    Ask,
+    /// Hide the window to the system tray and keep the audio engine running.
+    MinimizeToTray,
+    /// Exit the application completely.
+    Exit,
+}
+
 /// Top-level mixer configuration owning master state and priority-ordered items.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MixerConfig {
@@ -366,6 +379,10 @@ pub struct MixerConfig {
     pub master_muted: bool,
     #[serde(default = "default_true")]
     pub check_updates_on_startup: bool,
+    #[serde(default)]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub close_behavior: CloseBehavior,
     #[serde(default)]
     pub default_volume_scale: VolumeScale,
     #[serde(default = "default_volume")]
@@ -382,6 +399,8 @@ impl Default for MixerConfig {
             master_volume: 1.0,
             master_muted: false,
             check_updates_on_startup: true,
+            minimize_to_tray: false,
+            close_behavior: CloseBehavior::Ask,
             default_volume_scale: VolumeScale::Logarithmic,
             default_rule_volume: 1.0,
             default_group_volume: 1.0,
