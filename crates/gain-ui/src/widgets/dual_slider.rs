@@ -219,7 +219,7 @@ where
                 shadow: Shadow::default(),
                 snap: true,
             },
-            with_alpha(theme::BORDER),
+            with_alpha(theme::TRACK),
         );
 
         let base_ratio = if self.muted { 0.0 } else { self.value };
@@ -293,9 +293,9 @@ where
                 snap: true,
             },
             with_alpha(if self.muted {
-                theme::TEXT_MUTED
+                theme::TEXT_DIM
             } else {
-                Color::WHITE
+                theme::TEXT
             }),
         );
     }

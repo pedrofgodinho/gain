@@ -13,6 +13,7 @@ const EDIT_SVG: &[u8] = include_bytes!("../assets/icons/edit.svg");
 const CHEVRON_RIGHT_SVG: &[u8] = include_bytes!("../assets/icons/chevron_right.svg");
 const CHEVRON_DOWN_SVG: &[u8] = include_bytes!("../assets/icons/chevron_down.svg");
 const CLOSE_SVG: &[u8] = include_bytes!("../assets/icons/close.svg");
+const PLUS_SVG: &[u8] = include_bytes!("../assets/icons/plus.svg");
 const SETTINGS_SVG: &[u8] = include_bytes!("../assets/icons/settings.svg");
 const SCALE_LOG_SVG: &[u8] = include_bytes!("../assets/icons/scale_log.svg");
 const SCALE_LINEAR_SVG: &[u8] = include_bytes!("../assets/icons/scale_linear.svg");
@@ -53,17 +54,21 @@ pub fn close<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
     centered_svg(CLOSE_SVG, size, color)
 }
 
+pub fn plus<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    centered_svg(PLUS_SVG, size, color)
+}
+
 pub fn settings<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
     centered_svg(SETTINGS_SVG, size, color)
 }
 
-pub fn scale<'a, M: 'a>(logarithmic: bool, size: f32, color: Color) -> Element<'a, M> {
+pub fn scale_centered<'a, M: 'a>(logarithmic: bool, size: f32, color: Color) -> Element<'a, M> {
     let bytes = if logarithmic {
         SCALE_LOG_SVG
     } else {
         SCALE_LINEAR_SVG
     };
-    tinted_svg(bytes, size, color)
+    centered_svg(bytes, size, color)
 }
 
 pub fn chevron<'a, M: 'a>(collapsed: bool, size: f32, color: Color) -> Element<'a, M> {

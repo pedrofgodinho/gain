@@ -1168,11 +1168,11 @@ impl GainApp {
         let session_count = self.controller.sessions().len();
         let tabs = container(
             row![
-                button(text("Mixer").size(12))
+                button(text("Mixer").size(13))
                     .padding([5, 10])
                     .style(theme::tab_button(self.active_tab == Tab::Mixer))
                     .on_press(Message::SelectTab(Tab::Mixer)),
-                button(text(format!("Live Sessions ({session_count})")).size(12))
+                button(text(format!("Live Sessions ({session_count})")).size(13))
                     .padding([5, 10])
                     .style(theme::tab_button(self.active_tab == Tab::LiveSessions))
                     .on_press(Message::SelectTab(Tab::LiveSessions)),
@@ -1183,22 +1183,22 @@ impl GainApp {
         .style(theme::segmented_bar);
 
         let actions = row![
-            button(text("+ Group").size(12))
+            button(text("+ Group").size(13))
                 .padding([5, 10])
                 .style(theme::secondary_button)
                 .on_press(Message::OpenNewGroupModal),
-            button(text("+ Rule").size(12))
+            button(text("+ Rule").size(13).font(theme::FONT_SEMIBOLD))
                 .padding([5, 10])
                 .style(theme::primary_button)
                 .on_press(Message::OpenNewRuleModal(None)),
             tooltip(
-                button(icons::settings(14.0, theme::TEXT_MUTED))
+                button(icons::settings(15.0, theme::TEXT_MUTED))
                     .width(28)
                     .height(28)
                     .padding(0)
                     .style(theme::subtle_icon_button)
                     .on_press(Message::OpenSettingsModal),
-                container(text("Settings").size(11))
+                container(text("Settings").size(12))
                     .padding([4, 8])
                     .style(theme::tooltip_box),
                 tooltip::Position::Bottom,
@@ -1211,7 +1211,7 @@ impl GainApp {
             .spacing(10)
             .align_y(Alignment::Center);
 
-        // Compact Master volume row
+        // Master volume strip (aligned with group and rule slider columns)
         let config = self.controller.config();
         let master_icon_color = if config.master_muted {
             theme::DANGER
@@ -1224,53 +1224,58 @@ impl GainApp {
             format!("{}%", config.master_percent())
         };
 
-        let master_row = row![
-            button(icons::volume(config.master_muted, 14.0, master_icon_color))
-                .width(26)
-                .height(26)
-                .padding(0)
-                .style(theme::icon_button(config.master_muted))
-                .on_press(Message::ToggleMasterMute),
+        let master_row = container(
             row![
-                text("Master").size(12).color(theme::TEXT),
-                text(format!("• {}", self.controller.device_name()))
-                    .size(12)
-                    .color(theme::TEXT_MUTED),
+                button(icons::volume(config.master_muted, 14.0, master_icon_color))
+                    .width(24)
+                    .height(24)
+                    .padding(0)
+                    .style(theme::mute_icon_button(config.master_muted))
+                    .on_press(Message::ToggleMasterMute),
+                row![
+                    text("Master")
+                        .size(14)
+                        .font(theme::FONT_SEMIBOLD)
+                        .color(theme::TEXT),
+                    text(format!("· {}", self.controller.device_name()))
+                        .size(13)
+                        .color(theme::TEXT_MUTED),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center)
+                .width(Length::Fixed(221.0))
+                .clip(true),
+                dual_slider(
+                    config.master_volume,
+                    None,
+                    config.master_muted,
+                    Message::MasterVolumeChanged,
+                ),
+                text(master_pct)
+                    .size(13)
+                    .font(Font::MONOSPACE)
+                    .color(if config.master_muted {
+                        theme::TEXT_DIM
+                    } else {
+                        theme::TEXT
+                    })
+                    .width(Length::Fixed(88.0))
+                    .align_x(Horizontal::Right),
+                Space::new().width(Length::Fixed(86.0)),
             ]
-            .spacing(5)
-            .width(Length::Fixed(190.0))
-            .clip(true),
-            dual_slider(
-                config.master_volume,
-                None,
-                config.master_muted,
-                Message::MasterVolumeChanged,
-            ),
-            text(master_pct)
-                .size(12)
-                .font(Font::MONOSPACE)
-                .color(if config.master_muted {
-                    theme::TEXT_MUTED
-                } else {
-                    theme::TEXT
-                })
-                .width(Length::Fixed(46.0))
-                .align_x(Horizontal::Right),
-        ]
-        .spacing(10)
-        .align_y(Alignment::Center);
-
-        container(
-            column![
-                top_bar,
-                container(Space::new().height(1).width(Length::Fill)).style(theme::divider),
-                master_row,
-            ]
-            .spacing(10),
+            .spacing(7)
+            .align_y(Alignment::Center),
         )
-        .padding(12)
+        .padding([4, 11])
+        .width(Length::Fill);
+
+        column![
+            top_bar,
+            master_row,
+            container(Space::new().height(1).width(Length::Fill)).style(theme::divider),
+        ]
+        .spacing(8)
         .width(Length::Fill)
-        .style(theme::card)
         .into()
     }
 
@@ -1280,7 +1285,7 @@ impl GainApp {
         // Search + Filter bar
         let mut search_bar = row![
             text_input("Search rules, exe, or title...", &self.search)
-            .size(12)
+            .size(13)
             .padding([6, 10])
             .style(theme::input_style)
             .on_input(Message::SearchChanged)
@@ -1302,17 +1307,17 @@ impl GainApp {
 
         let filter_pills = container(
             row![
-                button(text("Smart").size(12))
+                button(text("Compact").size(13))
                     .padding([5, 10])
-                    .style(theme::filter_button(self.filter_mode == FilterMode::Smart))
+                    .style(theme::tab_button(self.filter_mode == FilterMode::Smart))
                     .on_press(Message::SetFilterMode(FilterMode::Smart)),
-                button(text("Active").size(12))
+                button(text("Active").size(13))
                     .padding([5, 10])
-                    .style(theme::filter_button(self.filter_mode == FilterMode::Active))
+                    .style(theme::tab_button(self.filter_mode == FilterMode::Active))
                     .on_press(Message::SetFilterMode(FilterMode::Active)),
-                button(text("All").size(12))
+                button(text("All").size(13))
                     .padding([5, 10])
-                    .style(theme::filter_button(self.filter_mode == FilterMode::All))
+                    .style(theme::tab_button(self.filter_mode == FilterMode::All))
                     .on_press(Message::SetFilterMode(FilterMode::All)),
             ]
             .spacing(2),
@@ -1324,9 +1329,23 @@ impl GainApp {
             .spacing(8)
             .align_y(Alignment::Center);
 
-        // Priority list
-        let mut list_col = Column::new().spacing(8).width(Length::Fill);
+        // Priority list (consecutive standalone rules share a single flat list container)
+        let mut list_col = Column::new().spacing(10).width(Length::Fill);
+        let mut standalone_col: Option<Column<'a, Message>> = None;
+        let mut standalone_count = 0usize;
         let mut rendered_count = 0usize;
+
+        let flush_standalone = |list: Column<'a, Message>,
+                                pending: &mut Option<Column<'a, Message>>,
+                                count: &mut usize|
+         -> Column<'a, Message> {
+            if let Some(col) = pending.take() {
+                *count = 0;
+                list.push(container(col).width(Length::Fill).style(theme::card))
+            } else {
+                list
+            }
+        };
 
         let dragged_group_id = match self.drag_state {
             Some(DragState {
@@ -1346,6 +1365,7 @@ impl GainApp {
         for item in &self.controller.config().items {
             match item {
                 MixerItem::Group(group) => {
+                    list_col = flush_standalone(list_col, &mut standalone_col, &mut standalone_count);
                     if dragged_group_id == Some(group.id) {
                         if self.drop_target.is_none() {
                             list_col = list_col.push(self.view_drop_gap(38.0, false));
@@ -1361,7 +1381,18 @@ impl GainApp {
                 MixerItem::Rule(rule) => {
                     if dragged_rule_id == Some(rule.id) {
                         if self.drop_target.is_none() {
-                            list_col = list_col.push(self.view_drop_gap(34.0, false));
+                            let mut col = standalone_col
+                                .take()
+                                .unwrap_or_else(|| Column::new().width(Length::Fill));
+                            if standalone_count > 0 {
+                                col = col.push(
+                                    container(Space::new().height(1).width(Length::Fill))
+                                        .style(theme::divider),
+                                );
+                            }
+                            col = col.push(self.view_drop_gap(34.0, true));
+                            standalone_col = Some(col);
+                            standalone_count += 1;
                             rendered_count += 1;
                         }
                         continue;
@@ -1394,29 +1425,42 @@ impl GainApp {
                                 if id == rule.id
                         );
                         let gap_h = if dragged_group_id.is_some() { 38.0 } else { 34.0 };
+                        let mut col = standalone_col
+                            .take()
+                            .unwrap_or_else(|| Column::new().width(Length::Fill));
+                        if standalone_count > 0 {
+                            col = col.push(
+                                container(Space::new().height(1).width(Length::Fill))
+                                    .style(theme::divider),
+                            );
+                        }
                         if is_drop_before {
-                            list_col = list_col.push(self.view_drop_gap(gap_h, false));
+                            col = col.push(self.view_drop_gap(gap_h, true));
                         }
-                        let rule_row = self.view_rule_row(rule, eval, None, is_active);
-                        let card = container(rule_row).width(Length::Fill).style(theme::card);
-                        list_col = list_col.push(card);
+                        col = col.push(self.view_rule_row(rule, eval, None, is_active));
                         if is_drop_after {
-                            list_col = list_col.push(self.view_drop_gap(gap_h, false));
+                            col = col.push(self.view_drop_gap(gap_h, true));
                         }
+                        standalone_col = Some(col);
+                        standalone_count += 1;
                         rendered_count += 1;
                     }
                 }
             }
         }
 
+        list_col = flush_standalone(list_col, &mut standalone_col, &mut standalone_count);
+
         if rendered_count == 0 {
             let empty_msg = if !q.is_empty() {
                 format!("No rules match \"{}\".", self.search.trim())
+            } else if self.filter_mode == FilterMode::Active {
+                "No active rules.".to_string()
             } else {
-                "No active rules right now. Switch to Smart or All to see saved rules.".to_string()
+                "No rules yet.".to_string()
             };
             list_col = list_col.push(
-                container(text(empty_msg).size(12).color(theme::TEXT_MUTED))
+                container(text(empty_msg).size(12).color(theme::TEXT_DIM))
                     .padding(24)
                     .width(Length::Fill)
                     .align_x(Horizontal::Center)
@@ -1424,49 +1468,26 @@ impl GainApp {
             );
         }
 
-        // Footer hint + stats
-        let active_rules_total = report
-            .evaluated
-            .iter()
-            .filter(|e| {
-                report
-                    .sessions_by_rule
-                    .get(&e.rule_id)
-                    .is_some_and(|s| !s.is_empty())
-            })
-            .count();
-        let footer = row![
-            text(if self.drag_state.is_some() {
-                "Drop onto a row or group header (Esc to cancel)"
-            } else {
-                "Drag the grip handle to reorder rules or drop rules into/out of groups."
-            })
-            .size(11)
-            .color(if self.drag_state.is_some() {
-                theme::ACCENT
-            } else {
-                theme::TEXT_MUTED
-            }),
-            Space::new().width(Length::Fill),
-            text(format!(
-                "{active_rules_total} active / {} total rules",
-                report.evaluated.len()
-            ))
-            .size(11)
-            .font(Font::MONOSPACE)
-            .color(theme::TEXT_MUTED),
-        ]
-        .padding([0, 4]);
-
-        column![
+        let mut layout = column![
             toolbar,
             scrollable(list_col).height(Length::Fill),
-            footer,
         ]
         .spacing(10)
         .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+        .height(Length::Fill);
+
+        if self.drag_state.is_some() {
+            layout = layout.push(
+                container(
+                    text("Drop onto a row or group header · Esc to cancel")
+                        .size(11)
+                        .color(theme::ACCENT),
+                )
+                .padding([0, 4]),
+            );
+        }
+
+        layout.into()
     }
 
     fn view_group_card<'a>(
@@ -1554,22 +1575,30 @@ impl GainApp {
             .width(24)
             .height(24)
             .padding(0)
-            .style(theme::icon_button(group.muted))
+            .style(theme::mute_icon_button(group.muted))
             .on_press(Message::ToggleGroupMute(gid));
 
-        let active_count_badge = container(
-            text(format!("{}/{}", active_rules.len(), group.rules.len())).size(10),
-        )
-        .padding([1, 6])
-        .style(if active_rules.is_empty() {
-            theme::badge_inactive
-        } else {
-            theme::badge_active
-        });
+        let active_count_meta = row![
+            text(format!("{}", active_rules.len()))
+                .size(12)
+                .color(if active_rules.is_empty() {
+                    theme::TEXT_DIM
+                } else {
+                    theme::SUCCESS
+                }),
+            text(format!("/{}", group.rules.len()))
+                .size(12)
+                .color(theme::TEXT_DIM),
+        ]
+        .spacing(0)
+        .align_y(Alignment::Center);
 
         let name_block = row![
-            text(&group.name).size(12).color(theme::TEXT),
-            active_count_badge,
+            text(&group.name)
+                .size(14)
+                .font(theme::FONT_SEMIBOLD)
+                .color(theme::TEXT),
+            active_count_meta,
         ]
         .spacing(6)
         .align_y(Alignment::Center)
@@ -1577,31 +1606,21 @@ impl GainApp {
         .clip(true);
 
         let vol_label = if group.muted {
-            "Mute".to_string()
+            "Muted".to_string()
         } else {
             format!("{}%", group.volume_percent())
         };
 
         let scale_btn = tooltip(
-            button(
-                row![
-                    icons::scale(
-                        group.scale == VolumeScale::Logarithmic,
-                        12.0,
-                        theme::TEXT_MUTED,
-                    ),
-                    text(group.scale.short_label())
-                        .size(11)
-                        .line_height(1.0)
-                        .font(Font::MONOSPACE),
-                ]
-                .spacing(4)
-                .height(Length::Fill)
-                .align_y(Alignment::Center),
-            )
+            button(icons::scale_centered(
+                group.scale == VolumeScale::Logarithmic,
+                13.0,
+                theme::TEXT_MUTED,
+            ))
+            .width(24)
             .height(24)
-            .padding([0, 7])
-            .style(theme::secondary_button)
+            .padding(0)
+            .style(theme::subtle_icon_button)
             .on_press(Message::ToggleGroupScale(gid)),
             container(
                 text(match group.scale {
@@ -1615,22 +1634,31 @@ impl GainApp {
             tooltip::Position::Top,
         );
 
-        let add_rule_btn = button(
-            container(text("+ Rule").size(11).line_height(1.0))
-                .height(Length::Fill)
-                .align_y(Vertical::Center),
-        )
-        .height(24)
-        .padding([0, 7])
-        .style(theme::secondary_button)
-        .on_press(Message::OpenNewRuleModal(Some(gid)));
+        let add_rule_btn = tooltip(
+            button(icons::plus(13.0, theme::TEXT_MUTED))
+                .width(24)
+                .height(24)
+                .padding(0)
+                .style(theme::subtle_icon_button)
+                .on_press(Message::OpenNewRuleModal(Some(gid))),
+            container(text("Add rule to group").size(11))
+                .padding([4, 8])
+                .style(theme::tooltip_box),
+            tooltip::Position::Top,
+        );
 
-        let edit_group_btn = button(icons::edit(12.0, theme::TEXT_MUTED))
-            .width(24)
-            .height(24)
-            .padding(0)
-            .style(theme::subtle_icon_button)
-            .on_press(Message::OpenEditGroupModal(gid));
+        let edit_group_btn = tooltip(
+            button(icons::edit(12.0, theme::TEXT_MUTED))
+                .width(24)
+                .height(24)
+                .padding(0)
+                .style(theme::subtle_icon_button)
+                .on_press(Message::OpenEditGroupModal(gid)),
+            container(text("Edit group").size(11))
+                .padding([4, 8])
+                .style(theme::tooltip_box),
+            tooltip::Position::Top,
+        );
 
         let header_content = row![
             handle,
@@ -1641,14 +1669,14 @@ impl GainApp {
                 Message::GroupVolumeChanged(gid, v)
             }),
             text(vol_label)
-                .size(12)
+                .size(13)
                 .font(Font::MONOSPACE)
                 .color(if group.muted {
-                    theme::TEXT_MUTED
+                    theme::TEXT_DIM
                 } else {
                     theme::TEXT
                 })
-                .width(Length::Fixed(42.0))
+                .width(Length::Fixed(88.0))
                 .align_x(Horizontal::Right),
             scale_btn,
             add_rule_btn,
@@ -1657,13 +1685,16 @@ impl GainApp {
         .spacing(7)
         .align_y(Alignment::Center);
 
+        let collapsed = group.collapsed;
         let header_box = container(header_content)
             .padding([7, 10])
             .width(Length::Fill)
-            .style(if is_drop_into {
-                theme::group_header_drop_into
-            } else {
-                theme::group_header
+            .style(move |t| {
+                if is_drop_into {
+                    theme::group_header_drop_into(collapsed)(t)
+                } else {
+                    theme::group_header(collapsed)(t)
+                }
             });
 
         let header_split = match self.drag_state {
@@ -1759,18 +1790,15 @@ impl GainApp {
                         );
                     }
                     let is_expanded = self.expanded_inactive_groups.contains(&gid);
-                    let fold_label = if is_expanded {
-                        format!(
-                            "Hide {} inactive rules in {}",
-                            inactive_rules.len(),
-                            group.name
-                        )
+                    let noun = if inactive_rules.len() == 1 {
+                        "rule"
                     } else {
-                        format!(
-                            "Show {} inactive rules in {}",
-                            inactive_rules.len(),
-                            group.name
-                        )
+                        "rules"
+                    };
+                    let fold_label = if is_expanded {
+                        format!("Hide {} inactive {noun}", inactive_rules.len())
+                    } else {
+                        format!("Show {} inactive {noun}", inactive_rules.len())
                     };
 
                     let fold_row = Row::new()
@@ -1778,7 +1806,7 @@ impl GainApp {
                         .width(Length::Fill)
                         .align_y(Alignment::Center)
                         .push(icons::chevron(!is_expanded, 12.0, theme::TEXT_MUTED))
-                        .push(text(fold_label).size(11));
+                        .push(text(fold_label).size(12));
 
                     body_col = body_col.push(
                         button(fold_row)
@@ -1809,9 +1837,9 @@ impl GainApp {
 
             if !has_rows {
                 let empty_body = container(
-                    text("No rules in this group — drag a rule here or click '+ Rule'.")
+                    text("No rules in this group.")
                         .size(11)
-                        .color(theme::TEXT_MUTED),
+                        .color(theme::TEXT_DIM),
                 )
                 .padding([8, 12])
                 .width(Length::Fill);
@@ -1907,28 +1935,29 @@ impl GainApp {
             .width(24)
             .height(24)
             .padding(0)
-            .style(theme::icon_button(rule.muted))
+            .style(theme::mute_icon_button(rule.muted))
             .on_press(Message::ToggleRuleMute(rid));
 
-        let status_dot = container(Space::new().width(6).height(6)).style(theme::dot(is_active));
+        let status_dot = container(Space::new().width(5).height(5)).style(theme::dot(is_active));
 
         let name_color = if is_active {
             theme::TEXT
         } else {
-            theme::TEXT_MUTED
+            theme::TEXT_INACTIVE
         };
 
+        let name_width = if in_group { 165.0 } else { 194.0 };
         let name_inner = row![
             status_dot,
             text(format!("#{}", eval.priority))
-                .size(11)
+                .size(12)
                 .font(Font::MONOSPACE)
                 .color(theme::TEXT_DIM),
-            text(&rule.name).size(12).color(name_color),
+            text(&rule.name).size(13).color(name_color),
         ]
         .spacing(6)
         .align_y(Alignment::Center)
-        .width(Length::Fixed(170.0))
+        .width(Length::Fixed(name_width))
         .clip(true);
 
         // Hover tooltip displaying matcher criteria (exe / title)
@@ -1955,56 +1984,55 @@ impl GainApp {
         });
 
         let vol_text = if rule.muted {
-            "Mute".to_string()
+            "Muted".to_string()
         } else {
             format!("{}%", rule.volume_percent())
         };
 
         let readout: Element<'a, Message> = if show_eff {
             row![
+                Space::new().width(Length::Fill),
                 text(vol_text)
-                    .size(12)
+                    .size(13)
                     .font(Font::MONOSPACE)
-                    .color(name_color),
+                    .color(if rule.muted {
+                        theme::TEXT_DIM
+                    } else {
+                        name_color
+                    }),
                 text(format!("({}%)", eval.effective_display_percent()))
-                    .size(11)
+                    .size(12)
                     .font(Font::MONOSPACE)
                     .color(theme::TEXT_MUTED),
             ]
             .spacing(4)
             .align_y(Alignment::Center)
-            .width(Length::Fixed(82.0))
+            .width(Length::Fixed(88.0))
             .into()
         } else {
             text(vol_text)
-                .size(12)
+                .size(13)
                 .font(Font::MONOSPACE)
-                .color(name_color)
-                .width(Length::Fixed(82.0))
+                .color(if rule.muted {
+                    theme::TEXT_DIM
+                } else {
+                    name_color
+                })
+                .width(Length::Fixed(88.0))
                 .align_x(Horizontal::Right)
                 .into()
         };
 
         let scale_btn = tooltip(
-            button(
-                row![
-                    icons::scale(
-                        rule.scale == VolumeScale::Logarithmic,
-                        12.0,
-                        theme::TEXT_MUTED,
-                    ),
-                    text(rule.scale.short_label())
-                        .size(11)
-                        .line_height(1.0)
-                        .font(Font::MONOSPACE),
-                ]
-                .spacing(4)
-                .height(Length::Fill)
-                .align_y(Alignment::Center),
-            )
+            button(icons::scale_centered(
+                rule.scale == VolumeScale::Logarithmic,
+                13.0,
+                theme::TEXT_MUTED,
+            ))
+            .width(24)
             .height(24)
-            .padding([0, 7])
-            .style(theme::secondary_button)
+            .padding(0)
+            .style(theme::subtle_icon_button)
             .on_press(Message::ToggleRuleScale(rid)),
             container(
                 text(match rule.scale {
@@ -2018,34 +2046,38 @@ impl GainApp {
             tooltip::Position::Top,
         );
 
-        let edit_btn = button(icons::edit(12.0, theme::TEXT_MUTED))
-            .width(24)
-            .height(24)
-            .padding(0)
-            .style(theme::subtle_icon_button)
-            .on_press(Message::OpenEditRuleModal(rid));
+        let edit_btn = tooltip(
+            button(icons::edit(12.0, theme::TEXT_MUTED))
+                .width(24)
+                .height(24)
+                .padding(0)
+                .style(theme::subtle_icon_button)
+                .on_press(Message::OpenEditRuleModal(rid)),
+            container(text("Edit rule").size(11))
+                .padding([4, 8])
+                .style(theme::tooltip_box),
+            tooltip::Position::Top,
+        );
 
-        let left_pad = if in_group { 20.0 } else { 10.0 };
-        let row_body = container(
-            row![
-                handle,
-                mute_btn,
-                name_with_tooltip,
-                slider,
-                readout,
-                scale_btn,
-                edit_btn,
-            ]
+        let mut row_items = Row::new()
             .spacing(7)
-            .align_y(Alignment::Center),
-        )
-        .padding(iced::Padding {
-            top: 5.0,
-            right: 10.0,
-            bottom: 5.0,
-            left: left_pad,
-        })
-        .width(Length::Fill);
+            .align_y(Alignment::Center)
+            .push(handle);
+        if in_group {
+            row_items = row_items.push(Space::new().width(Length::Fixed(22.0)));
+        }
+        row_items = row_items
+            .push(mute_btn)
+            .push(name_with_tooltip)
+            .push(slider)
+            .push(readout)
+            .push(scale_btn)
+            .push(Space::new().width(Length::Fixed(24.0)))
+            .push(edit_btn);
+
+        let row_body = container(row_items)
+            .padding([5, 10])
+            .width(Length::Fill);
 
         let row_zone: Element<'a, Message> = drop_zone(
             row_body,
@@ -2121,32 +2153,33 @@ impl GainApp {
                 };
 
                 let vol_text = if rule.muted {
-                    "Mute".to_string()
+                    "Muted".to_string()
                 } else {
                     format!("{}%", rule.volume_percent())
                 };
 
                 let readout: Element<'a, Message> = if show_eff {
                     row![
+                        Space::new().width(Length::Fill),
                         text(vol_text)
                             .size(12)
                             .font(Font::MONOSPACE)
                             .color(theme::GHOST_TEXT),
-                        text(format!("({}%)", eval.effective.percent()))
+                        text(format!("({}%)", eval.effective_display_percent()))
                             .size(11)
                             .font(Font::MONOSPACE)
                             .color(theme::GHOST_MUTED),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center)
-                    .width(Length::Fixed(82.0))
+                    .width(Length::Fixed(80.0))
                     .into()
                 } else {
                     text(vol_text)
                         .size(12)
                         .font(Font::MONOSPACE)
                         .color(theme::GHOST_TEXT)
-                        .width(Length::Fixed(82.0))
+                        .width(Length::Fixed(80.0))
                         .align_x(Horizontal::Right)
                         .into()
                 };
@@ -2158,10 +2191,9 @@ impl GainApp {
                             .width(24)
                             .height(24)
                             .align_x(Horizontal::Center)
-                            .align_y(Vertical::Center)
-                            .style(theme::ghost_chip),
+                            .align_y(Vertical::Center),
                         row![
-                            container(Space::new().width(6).height(6)).style(theme::dot(is_active)),
+                            container(Space::new().width(5).height(5)).style(theme::dot(is_active)),
                             text(format!("#{}", eval.priority))
                                 .size(11)
                                 .font(Font::MONOSPACE)
@@ -2170,7 +2202,7 @@ impl GainApp {
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center)
-                        .width(Length::Fixed(170.0))
+                        .width(Length::Fixed(165.0))
                         .clip(true),
                         dual_slider(rule.volume, effective_opt, rule.muted, |_| {
                             Message::DragCancel
@@ -2202,7 +2234,7 @@ impl GainApp {
                     })
                     .count();
                 let vol_label = if group.muted {
-                    "Mute".to_string()
+                    "Muted".to_string()
                 } else {
                     format!("{}%", group.volume_percent())
                 };
@@ -2211,25 +2243,23 @@ impl GainApp {
                     row![
                         drag_handle(|_, _| Message::DragCancel),
                         container(icons::chevron(group.collapsed, 13.0, theme::GHOST_MUTED))
-                            .width(18)
-                            .height(18)
+                            .width(22)
+                            .height(22)
                             .align_x(Horizontal::Center)
                             .align_y(Vertical::Center),
                         container(icons::volume(group.muted, 13.0, theme::GHOST_MUTED))
                             .width(24)
                             .height(24)
                             .align_x(Horizontal::Center)
-                            .align_y(Vertical::Center)
-                            .style(theme::ghost_chip),
+                            .align_y(Vertical::Center),
                         row![
-                            text(&group.name).size(12).color(theme::GHOST_TEXT),
-                            container(text(format!("{}/{}", active_count, group.rules.len())).size(10))
-                                .padding([1, 6])
-                                .style(if active_count == 0 {
-                                    theme::badge_inactive
-                                } else {
-                                    theme::badge_active
-                                }),
+                            text(&group.name)
+                                .size(13)
+                                .font(theme::FONT_SEMIBOLD)
+                                .color(theme::GHOST_TEXT),
+                            text(format!("{}/{}", active_count, group.rules.len()))
+                                .size(11)
+                                .color(theme::GHOST_MUTED),
                         ]
                         .spacing(6)
                         .align_y(Alignment::Center)
@@ -2241,7 +2271,7 @@ impl GainApp {
                             .size(12)
                             .font(Font::MONOSPACE)
                             .color(theme::GHOST_TEXT)
-                            .width(Length::Fixed(42.0))
+                            .width(Length::Fixed(80.0))
                             .align_x(Horizontal::Right),
                     ]
                     .spacing(7)
@@ -2316,33 +2346,34 @@ impl GainApp {
 
                 let mut right_side = Row::new().spacing(8).align_y(Alignment::Center);
                 right_side = right_side.push(
-                    container(text(match_text).size(11).color(theme::TEXT))
+                    container(text(match_text).size(12).color(theme::TEXT))
                         .padding([3, 8])
                         .style(theme::rule_match_chip),
                 );
 
-                right_side = right_side.push(
-                    button(
-                        container(text("+ Rule").size(11).line_height(1.0))
-                            .height(Length::Fill)
-                            .align_y(Vertical::Center),
-                    )
-                    .height(24)
-                    .padding([0, 7])
-                    .style(theme::secondary_button)
-                    .on_press(Message::PromoteSession(session.id)),
-                );
+                right_side = right_side.push(tooltip(
+                    button(icons::plus(13.0, theme::TEXT_MUTED))
+                        .width(24)
+                        .height(24)
+                        .padding(0)
+                        .style(theme::subtle_icon_button)
+                        .on_press(Message::PromoteSession(session.id)),
+                    container(text("Create rule from session").size(11))
+                        .padding([4, 8])
+                        .style(theme::tooltip_box),
+                    tooltip::Position::Top,
+                ));
 
                 right_side = right_side.push(
                     text(eff_text)
-                        .size(12)
+                        .size(13)
                         .font(Font::MONOSPACE)
                         .color(if eff_muted {
-                            theme::TEXT_MUTED
+                            theme::TEXT_DIM
                         } else {
-                            theme::ACCENT
+                            theme::TEXT
                         })
-                        .width(Length::Fixed(50.0))
+                        .width(Length::Fixed(54.0))
                         .align_x(Horizontal::Right),
                 );
 
@@ -2360,9 +2391,9 @@ impl GainApp {
                 let s_row = container(
                     row![
                         column![
-                            text(session.display_name()).size(12).color(theme::TEXT),
+                            text(session.display_name()).size(13).color(theme::TEXT),
                             text(&session.exe)
-                                .size(11)
+                                .size(12)
                                 .font(Font::MONOSPACE)
                                 .color(theme::TEXT_MUTED),
                         ]
@@ -2397,11 +2428,9 @@ impl GainApp {
                 group_id,
                 scale,
             } => {
-                let heading = if editing_id.is_some() {
-                    "Edit Rule"
-                } else {
-                    "New Rule"
-                };
+                let is_edit = editing_id.is_some();
+                let heading = if is_edit { "Edit Rule" } else { "New Rule" };
+                let save_label = if is_edit { "Save" } else { "Create" };
 
                 let mut options = vec![GroupOption {
                     id: None,
@@ -2437,7 +2466,7 @@ impl GainApp {
                             .on_press(Message::CloseModal),
                     )
                     .push(
-                        button(text("Save").size(12))
+                        button(text(save_label).size(12).font(theme::FONT_SEMIBOLD))
                             .padding([6, 14])
                             .style(theme::primary_button)
                             .on_press(Message::SaveRule),
@@ -2446,7 +2475,10 @@ impl GainApp {
                 container(
                     column![
                         row![
-                            text(heading).size(14).color(theme::TEXT),
+                            text(heading)
+                                .size(16)
+                                .font(theme::FONT_SEMIBOLD)
+                                .color(theme::TEXT),
                             Space::new().width(Length::Fill),
                             button(icons::close(13.0, theme::TEXT_MUTED))
                                 .width(24)
@@ -2546,7 +2578,10 @@ impl GainApp {
 
                 let mut body = column![
                     row![
-                        text(heading).size(14).color(theme::TEXT),
+                        text(heading)
+                            .size(16)
+                            .font(theme::FONT_SEMIBOLD)
+                            .color(theme::TEXT),
                         Space::new().width(Length::Fill),
                         button(icons::close(13.0, theme::TEXT_MUTED))
                             .width(24)
@@ -2620,13 +2655,18 @@ impl GainApp {
                             .on_press(Message::CloseModal),
                     )
                     .push(
-                        button(text(save_label).size(12))
+                        button(text(save_label).size(12).font(theme::FONT_SEMIBOLD))
                             .padding([6, 14])
                             .style(theme::primary_button)
                             .on_press(Message::SaveGroup),
                     );
 
-                body = body.push(footer);
+                body = body
+                    .push(
+                        container(Space::new().height(1).width(Length::Fill))
+                            .style(theme::divider),
+                    )
+                    .push(footer);
 
                 container(body)
                     .padding(16)
@@ -2637,7 +2677,10 @@ impl GainApp {
             ModalState::SimulateLaunch { exe, title } => container(
                 column![
                     row![
-                        text("Simulate App Launch").size(14).color(theme::TEXT),
+                        text("Simulate App Launch")
+                            .size(15)
+                            .font(theme::FONT_SEMIBOLD)
+                            .color(theme::TEXT),
                         Space::new().width(Length::Fill),
                         button(icons::close(13.0, theme::TEXT_MUTED))
                             .width(24)
@@ -2694,7 +2737,10 @@ impl GainApp {
             } => container(
                 column![
                     row![
-                        text("Update Available").size(14).color(theme::TEXT),
+                        text("Update Available")
+                            .size(15)
+                            .font(theme::FONT_SEMIBOLD)
+                            .color(theme::TEXT),
                         Space::new().width(Length::Fill),
                         button(icons::close(13.0, theme::TEXT_MUTED))
                             .width(24)
@@ -2736,7 +2782,10 @@ impl GainApp {
             ModalState::UpdateStatus { message } => container(
                 column![
                     row![
-                        text("Check for Updates").size(14).color(theme::TEXT),
+                        text("Check for Updates")
+                            .size(15)
+                            .font(theme::FONT_SEMIBOLD)
+                            .color(theme::TEXT),
                         Space::new().width(Length::Fill),
                         button(icons::close(13.0, theme::TEXT_MUTED))
                             .width(24)
@@ -2764,7 +2813,10 @@ impl GainApp {
             ModalState::ClosePrompt { remember, .. } => container(
                 column![
                     row![
-                        text("Close GainMixer").size(14).color(theme::TEXT),
+                        text("Close GainMixer")
+                            .size(15)
+                            .font(theme::FONT_SEMIBOLD)
+                            .color(theme::TEXT),
                         Space::new().width(Length::Fill),
                         button(icons::close(13.0, theme::TEXT_MUTED))
                             .width(24)
@@ -2817,7 +2869,10 @@ impl GainApp {
                 container(
                     column![
                         row![
-                            text("Settings").size(14).color(theme::TEXT),
+                            text("Settings")
+                                .size(16)
+                                .font(theme::FONT_SEMIBOLD)
+                                .color(theme::TEXT),
                             Space::new().width(Length::Fill),
                             button(icons::close(13.0, theme::TEXT_MUTED))
                                 .width(24)
@@ -2944,49 +2999,44 @@ impl GainApp {
                             .spacing(8)
                             .align_y(Alignment::Center),
                             checkbox(minimize_to_tray)
-                                .label("Minimize to tray")
+                                .label("Minimize button hides to tray")
                                 .size(15)
                                 .text_size(12)
                                 .on_toggle(Message::SettingsMinimizeToTrayToggled),
+                            row![
+                                checkbox(check_updates)
+                                    .label("Check for updates on startup")
+                                    .size(15)
+                                    .text_size(12)
+                                    .on_toggle(Message::SettingsCheckUpdatesToggled),
+                                Space::new().width(Length::Fill),
+                                button(text("Check Now").size(11))
+                                    .padding([4, 9])
+                                    .style(theme::secondary_button)
+                                    .on_press(Message::TrayCheckUpdates),
+                            ]
+                            .align_y(Alignment::Center),
+                            row![
+                                text("Configuration")
+                                    .size(12)
+                                    .color(theme::TEXT_MUTED),
+                                Space::new().width(Length::Fill),
+                                button(text("Open Config Folder").size(11))
+                                    .padding([4, 9])
+                                    .style(theme::secondary_button)
+                                    .on_press(Message::OpenConfigFolder),
+                            ]
+                            .align_y(Alignment::Center),
                         ]
                         .spacing(10),
                         container(Space::new().height(1).width(Length::Fill))
                             .style(theme::divider),
                         row![
-                            checkbox(check_updates)
-                                .label("Check for updates on startup")
-                                .size(15)
-                                .text_size(12)
-                                .on_toggle(Message::SettingsCheckUpdatesToggled),
-                            Space::new().width(Length::Fill),
-                            button(text("Check Now").size(11))
-                                .padding([4, 9])
-                                .style(theme::secondary_button)
-                                .on_press(Message::TrayCheckUpdates),
-                        ]
-                        .align_y(Alignment::Center),
-                        container(Space::new().height(1).width(Length::Fill))
-                            .style(theme::divider),
-                        row![
-                            text("Configuration")
-                                .size(12)
-                                .color(theme::TEXT_MUTED),
-                            Space::new().width(Length::Fill),
-                            button(text("Open Config Folder").size(11))
-                                .padding([4, 9])
-                                .style(theme::secondary_button)
-                                .on_press(Message::OpenConfigFolder),
-                        ]
-                        .align_y(Alignment::Center),
-                        container(Space::new().height(1).width(Length::Fill))
-                            .style(theme::divider),
-                        row![
                             text(format!("GainMixer v{}", env!("CARGO_PKG_VERSION")))
                                 .size(11)
-                                .font(Font::MONOSPACE)
                                 .color(theme::TEXT_DIM),
                             Space::new().width(Length::Fill),
-                            button(text("Done").size(12))
+                            button(text("Done").size(12).font(theme::FONT_SEMIBOLD))
                                 .padding([6, 14])
                                 .style(theme::primary_button)
                                 .on_press(Message::CloseModal),

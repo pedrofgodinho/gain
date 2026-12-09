@@ -1,20 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#181C24"/>
-      <stop offset="100%" stop-color="#101319"/>
+      <stop offset="0%" stop-color="#1E1E2E"/>
+      <stop offset="100%" stop-color="#11111B"/>
     </linearGradient>
   </defs>
-  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#bg)" stroke="#2F3748" stroke-width="2.5"/>
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#bg)" stroke="#313244" stroke-width="2.5"/>
   <!-- Row 1 (Group) -->
-  <rect x="12" y="15" width="40" height="8" rx="4" fill="#252C3B"/>
-  <rect x="12" y="15" width="32" height="8" rx="4" fill="#4E9AF1"/>
+  <rect x="12" y="15" width="40" height="8" rx="4" fill="#313244"/>
+  <rect x="12" y="15" width="32" height="8" rx="4" fill="#89B4FA"/>
   <!-- Row 2 (Dual-tone rule) -->
-  <rect x="12" y="28" width="40" height="8" rx="4" fill="#252C3B"/>
-  <rect x="12" y="28" width="34" height="8" rx="4" fill="#4E9AF1" fill-opacity="0.34"/>
-  <rect x="12" y="28" width="21" height="8" rx="4" fill="#4E9AF1"/>
+  <rect x="12" y="28" width="40" height="8" rx="4" fill="#313244"/>
+  <rect x="12" y="28" width="34" height="8" rx="4" fill="#89B4FA" fill-opacity="0.34"/>
+  <rect x="12" y="28" width="21" height="8" rx="4" fill="#89B4FA"/>
   <!-- Row 3 (Dual-tone rule) -->
-  <rect x="12" y="41" width="40" height="8" rx="4" fill="#252C3B"/>
-  <rect x="12" y="41" width="26" height="8" rx="4" fill="#4E9AF1" fill-opacity="0.34"/>
-  <rect x="12" y="41" width="14" height="8" rx="4" fill="#34D399"/>
+  <rect x="12" y="41" width="40" height="8" rx="4" fill="#313244"/>
+  <rect x="12" y="41" width="26" height="8" rx="4" fill="#89B4FA" fill-opacity="0.34"/>
+  <rect x="12" y="41" width="14" height="8" rx="4" fill="#A6E3A1"/>
 </svg>
