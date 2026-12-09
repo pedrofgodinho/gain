@@ -3013,13 +3013,33 @@ impl GainApp {
 }
 
 fn save_screenshot_png(shot: &window::Screenshot, path: &Path) -> Result<(), String> {
-    let size = resvg::tiny_skia::IntSize::from_wh(shot.size.width, shot.size.height)
+    let w = shot.size.width;
+    let h = shot.size.height;
+    let size = resvg::tiny_skia::IntSize::from_wh(w, h)
         .ok_or_else(|| format!("invalid screenshot dimensions: {:?}", shot.size))?;
 
-    // `window::Screenshot` provides straight sRGB RGBA; `tiny_skia::Pixmap` expects premultiplied RGBA.
+    let radius = (12.0 * shot.scale_factor.max(1.0)).min(w.min(h) as f32 / 2.0);
+    let wf = w as f32;
+    let hf = h as f32;
+
+    // `window::Screenshot` provides straight sRGB RGBA; apply antialiased rounded corners
+    // and premultiply alpha for `tiny_skia::Pixmap`.
     let mut premul = shot.rgba.to_vec();
-    for px in premul.as_chunks_mut::<4>().0 {
-        let a = px[3] as u16;
+    for (idx, px) in premul.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = (idx as u32 % w) as f32 + 0.5;
+        let y = (idx as u32 / w) as f32 + 0.5;
+
+        let dx = (radius - x).max(0.0).max(x - (wf - radius));
+        let dy = (radius - y).max(0.0).max(y - (hf - radius));
+        let alpha_f = if dx > 0.0 && dy > 0.0 {
+            let dist = (dx * dx + dy * dy).sqrt();
+            (radius + 0.5 - dist).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+
+        let a = ((px[3] as f32) * alpha_f).round() as u16;
+        px[3] = a as u8;
         if a < 255 {
             px[0] = ((px[0] as u16 * a + 127) / 255) as u8;
             px[1] = ((px[1] as u16 * a + 127) / 255) as u8;

@@ -1,8 +1,15 @@
 # GainMixer
 
+[![Release](https://img.shields.io/github/v/release/pedrofgodinho/gain)](https://github.com/pedrofgodinho/gain/releases/latest)
+[![Build](https://img.shields.io/github/actions/workflow/status/pedrofgodinho/gain/release.yml?label=build)](https://github.com/pedrofgodinho/gain/actions/workflows/release.yml)
+[![Platform](https://img.shields.io/badge/platform-Windows-0078D4)](https://github.com/pedrofgodinho/gain/releases/latest)
+[![License](https://img.shields.io/github/license/pedrofgodinho/gain)](LICENSE)
+
 GainMixer (`gain.exe`) is a lightweight Windows volume mixer written in Rust. It controls per-app audio via WASAPI, remembers volumes across launches, and lets you organize apps into priority-ordered rules and volume groups.
 
-![GainMixer](https://raw.githubusercontent.com/pedrofgodinho/gain/assets/screenshot.png)
+<p align="center">
+  <img src="https://raw.githubusercontent.com/pedrofgodinho/gain/assets/screenshot.png" alt="GainMixer" width="680">
+</p>
 
 ## What it does
 
