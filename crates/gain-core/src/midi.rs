@@ -165,6 +165,25 @@ impl fmt::Display for MidiButtonBinding {
     }
 }
 
+/// Global MIDI button actions configured in Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct MidiGlobalActions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_focused_standalone: Option<MidiButtonBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle_focused_mute: Option<MidiButtonBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle_window: Option<MidiButtonBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_play_pause: Option<MidiButtonBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_next: Option<MidiButtonBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_prev: Option<MidiButtonBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_stop: Option<MidiButtonBinding>,
+}
+
 /// Persistent MIDI controller settings stored in `MixerConfig`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MidiSettings {
@@ -186,6 +205,8 @@ pub struct MidiSettings {
     pub master_volume: Option<MidiVolumeBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub master_mute: Option<MidiButtonBinding>,
+    #[serde(default)]
+    pub actions: MidiGlobalActions,
 }
 
 impl Default for MidiSettings {
@@ -198,6 +219,7 @@ impl Default for MidiSettings {
             relative_step: default_relative_step(),
             master_volume: None,
             master_mute: None,
+            actions: MidiGlobalActions::default(),
         }
     }
 }

@@ -7,6 +7,7 @@ mod theme;
 mod tray;
 mod updater;
 mod widgets;
+mod win_actions;
 
 use std::path::PathBuf;
 

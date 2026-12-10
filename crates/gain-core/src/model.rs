@@ -263,6 +263,8 @@ pub struct Group {
     pub midi_volume: Option<MidiVolumeBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_mute: Option<MidiButtonBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_add_focused: Option<MidiButtonBinding>,
     #[serde(default)]
     pub rules: Vec<Rule>,
 }
@@ -278,6 +280,7 @@ impl Group {
             collapsed: false,
             midi_volume: None,
             midi_mute: None,
+            midi_add_focused: None,
             rules,
         }
     }

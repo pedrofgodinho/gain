@@ -402,13 +402,125 @@ impl<B: AudioBackend> MixerController<B> {
         group_id: GroupId,
         volume: Option<gain_core::MidiVolumeBinding>,
         mute: Option<gain_core::MidiButtonBinding>,
+        add_focused: Option<gain_core::MidiButtonBinding>,
     ) {
         if let Some(group) = self.config.find_group_mut(group_id)
-            && (group.midi_volume != volume || group.midi_mute != mute)
+            && (group.midi_volume != volume
+                || group.midi_mute != mute
+                || group.midi_add_focused != add_focused)
         {
             group.midi_volume = volume;
             group.midi_mute = mute;
+            group.midi_add_focused = add_focused;
             self.mark_dirty();
+        }
+    }
+
+    pub fn update_midi_actions(&mut self, f: impl FnOnce(&mut gain_core::MidiGlobalActions)) {
+        let before = self.config.midi.actions.clone();
+        f(&mut self.config.midi.actions);
+        if self.config.midi.actions != before {
+            self.mark_dirty();
+        }
+    }
+
+    /// Creates a rule for `exe_name` in `target_group` (or standalone if `None`),
+    /// or moves an existing exact-exe rule into `target_group`. Returns `true` if
+    /// the configuration changed.
+    pub fn add_or_move_focused_app_rule(
+        &mut self,
+        exe_name: &str,
+        target_group: Option<GroupId>,
+    ) -> bool {
+        let exe = exe_name.trim();
+        if exe.is_empty() {
+            return false;
+        }
+
+        let mut existing: Option<(Rule, Option<GroupId>)> = None;
+        for item in &self.config.items {
+            match item {
+                gain_core::MixerItem::Group(g) => {
+                    if let Some(r) = g.rules.iter().find(|r| {
+                        r.exe_pattern.eq_ignore_ascii_case(exe)
+                            && r.title_contains.trim().is_empty()
+                    }) {
+                        existing = Some((r.clone(), Some(g.id)));
+                        break;
+                    }
+                }
+                gain_core::MixerItem::Rule(r) => {
+                    if r.exe_pattern.eq_ignore_ascii_case(exe)
+                        && r.title_contains.trim().is_empty()
+                    {
+                        existing = Some((r.clone(), None));
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some((rule, current_group)) = existing {
+            if current_group == target_group {
+                return false;
+            }
+            self.upsert_rule(rule, target_group);
+            return true;
+        }
+
+        let clean_name = exe
+            .trim_end_matches(".exe")
+            .trim_end_matches(".EXE")
+            .to_string();
+        let name = if clean_name.is_empty() {
+            exe.to_string()
+        } else {
+            clean_name
+        };
+        let rule = Rule::new(
+            self.config.next_rule_id(),
+            name,
+            exe,
+            "",
+            self.config.default_rule_volume,
+        )
+        .with_scale(self.config.default_volume_scale);
+        self.upsert_rule(rule, target_group);
+        true
+    }
+
+    /// Toggles mute on the rule matching the currently focused application.
+    pub fn toggle_focused_app_mute(&mut self, pid: u32, exe_name: &str, title: &str) -> bool {
+        // Prefer an active audio session matching the focused PID or exe.
+        let matched_rule_id = self
+            .backend
+            .sessions()
+            .iter()
+            .find(|s| s.pid == pid)
+            .or_else(|| {
+                self.backend.sessions().iter().find(|s| {
+                    let s_base = s.exe.rsplit(['\\', '/']).next().unwrap_or(&s.exe);
+                    s_base.eq_ignore_ascii_case(exe_name)
+                })
+            })
+            .and_then(|s| self.report.match_by_session.get(&s.id).map(|e| e.rule_id))
+            .or_else(|| {
+                let probe = AudioSession {
+                    id: SessionId(0),
+                    pid,
+                    exe: exe_name.to_string(),
+                    title: title.to_string(),
+                    volume: 1.0,
+                    muted: false,
+                };
+                self.config.match_session(&probe).map(|e| e.rule_id)
+            });
+
+        if let Some(rid) = matched_rule_id {
+            self.toggle_rule_mute(rid);
+            true
+        } else {
+            false
         }
     }
 

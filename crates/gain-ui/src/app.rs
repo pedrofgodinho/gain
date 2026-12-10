@@ -34,6 +34,7 @@ use crate::theme;
 use crate::tray::{TrayAction, TrayHandle, window_icon};
 use crate::updater::{self, UpdateCheckResult};
 use crate::widgets::{drag_handle, drop_zone, dual_slider, floating};
+use crate::win_actions::{self, MediaKey};
 
 /// Launch configuration parsed from CLI flags.
 #[derive(Debug, Clone, Default)]
@@ -186,6 +187,14 @@ pub enum MidiLearnTarget {
     RuleMute,
     GroupVolume,
     GroupMute,
+    GroupAddFocused,
+    ActionAddFocusedStandalone,
+    ActionToggleFocusedMute,
+    ActionToggleWindow,
+    ActionMediaPlayPause,
+    ActionMediaPrev,
+    ActionMediaNext,
+    ActionMediaStop,
 }
 
 #[derive(Debug, Clone)]
@@ -207,6 +216,7 @@ pub enum ModalState {
         keep_rules_on_delete: bool,
         midi_volume: Option<MidiVolumeBinding>,
         midi_mute: Option<MidiButtonBinding>,
+        midi_add_focused: Option<MidiButtonBinding>,
     },
     SimulateLaunch {
         exe: String,
@@ -296,6 +306,7 @@ pub enum Message {
     // Daemon, backend, tray, and debounced persistence events
     BackendEvent,
     MidiEvent,
+    MidiLedPulseOff { channel: u8, note: u8 },
     FlushConfigSave,
     WindowOpened(window::Id),
     ScreenshotCaptured(window::Screenshot),
@@ -550,6 +561,7 @@ impl GainApp {
             self.drag_state = None;
             self.drop_target = None;
             self.modal = None;
+            self.midi.sync_feedback(self.controller.config(), false);
         }
         window::close(id)
     }
@@ -580,7 +592,8 @@ impl GainApp {
                     self.controller.set_midi_device(Some(name));
                     let _ = self.controller.flush_save_now();
                 }
-                self.midi.sync_feedback(self.controller.config());
+                self.midi
+                    .sync_feedback(self.controller.config(), self.main_window.is_some());
             }
             Err(err) => {
                 self.midi_status = Some(err);
@@ -588,14 +601,27 @@ impl GainApp {
         }
     }
 
-    fn handle_midi_messages(&mut self) {
+    fn trigger_midi_button_flash(&mut self, binding: MidiButtonBinding) {
+        if let MidiButtonKind::Note { note } = binding.kind {
+            self.midi.pulse_note_led(binding.channel, note, true);
+            let tx = self.ui_tx.clone();
+            let ch = binding.channel;
+            thread::spawn(move || {
+                thread::sleep(std::time::Duration::from_millis(180));
+                let _ = tx.unbounded_send(Message::MidiLedPulseOff { channel: ch, note });
+            });
+        }
+    }
+
+    fn handle_midi_messages(&mut self) -> Task<Message> {
         let messages = self.midi.drain_messages();
         if messages.is_empty() {
-            return;
+            return Task::none();
         }
 
         let mc_mode = self.controller.config().midi.mc_mode;
         let rel_step = self.controller.config().midi.relative_step;
+        let mut window_task: Option<Task<Message>> = None;
 
         for msg in messages {
             if let Some(target) = self.midi_learn {
@@ -627,7 +653,15 @@ impl GainApp {
                     }),
                     MidiLearnTarget::MasterMute
                     | MidiLearnTarget::RuleMute
-                    | MidiLearnTarget::GroupMute => learn_button_binding(msg).map(|b| {
+                    | MidiLearnTarget::GroupMute
+                    | MidiLearnTarget::GroupAddFocused
+                    | MidiLearnTarget::ActionAddFocusedStandalone
+                    | MidiLearnTarget::ActionToggleFocusedMute
+                    | MidiLearnTarget::ActionToggleWindow
+                    | MidiLearnTarget::ActionMediaPlayPause
+                    | MidiLearnTarget::ActionMediaPrev
+                    | MidiLearnTarget::ActionMediaNext
+                    | MidiLearnTarget::ActionMediaStop => learn_button_binding(msg).map(|b| {
                         match target {
                             MidiLearnTarget::MasterMute => {
                                 self.controller.set_master_midi_mute(Some(b));
@@ -647,6 +681,56 @@ impl GainApp {
                                     *midi_mute = Some(b);
                                 }
                             }
+                            MidiLearnTarget::GroupAddFocused => {
+                                if let Some(ModalState::GroupEditor {
+                                    midi_add_focused, ..
+                                }) = &mut self.modal
+                                {
+                                    *midi_add_focused = Some(b);
+                                }
+                            }
+                            MidiLearnTarget::ActionAddFocusedStandalone => {
+                                self.controller.update_midi_actions(|a| {
+                                    a.add_focused_standalone = Some(b);
+                                });
+                                let _ = self.controller.flush_save_now();
+                            }
+                            MidiLearnTarget::ActionToggleFocusedMute => {
+                                self.controller.update_midi_actions(|a| {
+                                    a.toggle_focused_mute = Some(b);
+                                });
+                                let _ = self.controller.flush_save_now();
+                            }
+                            MidiLearnTarget::ActionToggleWindow => {
+                                self.controller.update_midi_actions(|a| {
+                                    a.toggle_window = Some(b);
+                                });
+                                let _ = self.controller.flush_save_now();
+                            }
+                            MidiLearnTarget::ActionMediaPlayPause => {
+                                self.controller.update_midi_actions(|a| {
+                                    a.media_play_pause = Some(b);
+                                });
+                                let _ = self.controller.flush_save_now();
+                            }
+                            MidiLearnTarget::ActionMediaPrev => {
+                                self.controller.update_midi_actions(|a| {
+                                    a.media_prev = Some(b);
+                                });
+                                let _ = self.controller.flush_save_now();
+                            }
+                            MidiLearnTarget::ActionMediaNext => {
+                                self.controller.update_midi_actions(|a| {
+                                    a.media_next = Some(b);
+                                });
+                                let _ = self.controller.flush_save_now();
+                            }
+                            MidiLearnTarget::ActionMediaStop => {
+                                self.controller.update_midi_actions(|a| {
+                                    a.media_stop = Some(b);
+                                });
+                                let _ = self.controller.flush_save_now();
+                            }
                             _ => {}
                         }
                     }),
@@ -657,13 +741,19 @@ impl GainApp {
                 continue;
             }
 
-            // Runtime MIDI control: collect actions against Master, Groups, and Rules.
+            // Runtime MIDI control: collect actions against Master, Groups, Rules, and Global Actions.
             let mut master_vol_next: Option<f32> = None;
             let mut master_mute_toggle = false;
             let mut group_vols: Vec<(GroupId, f32)> = Vec::new();
             let mut group_mutes: Vec<GroupId> = Vec::new();
+            let mut group_add_focused: Vec<(GroupId, MidiButtonBinding)> = Vec::new();
             let mut rule_vols: Vec<(RuleId, f32)> = Vec::new();
             let mut rule_mutes: Vec<RuleId> = Vec::new();
+            let mut flashes: Vec<MidiButtonBinding> = Vec::new();
+            let mut add_standalone = false;
+            let mut toggle_focused_mute = false;
+            let mut toggle_window = false;
+            let mut media_keys: Vec<MediaKey> = Vec::new();
 
             {
                 let cfg = self.controller.config();
@@ -678,6 +768,49 @@ impl GainApp {
                     master_mute_toggle = true;
                 }
 
+                let acts = &cfg.midi.actions;
+                if let Some(mb) = acts.add_focused_standalone
+                    && matches_midi_button(mb, msg)
+                {
+                    add_standalone = true;
+                    flashes.push(mb);
+                }
+                if let Some(mb) = acts.toggle_focused_mute
+                    && matches_midi_button(mb, msg)
+                {
+                    toggle_focused_mute = true;
+                    flashes.push(mb);
+                }
+                if let Some(mb) = acts.toggle_window
+                    && matches_midi_button(mb, msg)
+                {
+                    toggle_window = true;
+                }
+                if let Some(mb) = acts.media_play_pause
+                    && matches_midi_button(mb, msg)
+                {
+                    media_keys.push(MediaKey::PlayPause);
+                    flashes.push(mb);
+                }
+                if let Some(mb) = acts.media_prev
+                    && matches_midi_button(mb, msg)
+                {
+                    media_keys.push(MediaKey::PrevTrack);
+                    flashes.push(mb);
+                }
+                if let Some(mb) = acts.media_next
+                    && matches_midi_button(mb, msg)
+                {
+                    media_keys.push(MediaKey::NextTrack);
+                    flashes.push(mb);
+                }
+                if let Some(mb) = acts.media_stop
+                    && matches_midi_button(mb, msg)
+                {
+                    media_keys.push(MediaKey::Stop);
+                    flashes.push(mb);
+                }
+
                 for item in &cfg.items {
                     match item {
                         MixerItem::Group(g) => {
@@ -690,6 +823,11 @@ impl GainApp {
                                 && matches_midi_button(mb, msg)
                             {
                                 group_mutes.push(g.id);
+                            }
+                            if let Some(mb) = g.midi_add_focused
+                                && matches_midi_button(mb, msg)
+                            {
+                                group_add_focused.push((g.id, mb));
                             }
                             for r in &g.rules {
                                 if let Some(vb) = r.midi_volume
@@ -743,15 +881,63 @@ impl GainApp {
                 self.controller.toggle_rule_mute(rid);
                 self.arm_save_timer_if_dirty();
             }
+
+            if (!group_add_focused.is_empty() || add_standalone || toggle_focused_mute)
+                && let Some(fg) = win_actions::foreground_app()
+            {
+                for (gid, mb) in group_add_focused {
+                    if self
+                        .controller
+                        .add_or_move_focused_app_rule(&fg.exe_name, Some(gid))
+                    {
+                        let _ = self.controller.flush_save_now();
+                    }
+                    flashes.push(mb);
+                }
+                if add_standalone
+                    && self
+                        .controller
+                        .add_or_move_focused_app_rule(&fg.exe_name, None)
+                {
+                    let _ = self.controller.flush_save_now();
+                }
+                if toggle_focused_mute
+                    && self
+                        .controller
+                        .toggle_focused_app_mute(fg.pid, &fg.exe_name, &fg.title)
+                {
+                    self.arm_save_timer_if_dirty();
+                }
+            }
+
+            for key in media_keys {
+                win_actions::send_media_key(key);
+            }
+
+            if toggle_window {
+                window_task = Some(if let Some(id) = self.main_window {
+                    self.hide_window_to_tray(id)
+                } else {
+                    self.open_or_focus_window()
+                });
+            }
+
+            for mb in flashes {
+                self.trigger_midi_button_flash(mb);
+            }
         }
+
+        window_task.unwrap_or_else(Task::none)
     }
 
     fn open_or_focus_window(&mut self) -> Task<Message> {
         if let Some(id) = self.main_window {
+            self.midi.sync_feedback(self.controller.config(), true);
             Task::batch([window::minimize(id, false), window::gain_focus(id)])
         } else {
             let (id, task) = window::open(main_window_settings());
             self.main_window = Some(id);
+            self.midi.sync_feedback(self.controller.config(), true);
             task.discard()
         }
     }
@@ -1034,6 +1220,7 @@ impl GainApp {
                     keep_rules_on_delete: true,
                     midi_volume: None,
                     midi_mute: None,
+                    midi_add_focused: None,
                 });
             }
             Message::OpenEditGroupModal(gid) => {
@@ -1046,6 +1233,7 @@ impl GainApp {
                         keep_rules_on_delete: true,
                         midi_volume: group.midi_volume,
                         midi_mute: group.midi_mute,
+                        midi_add_focused: group.midi_add_focused,
                     });
                 }
             }
@@ -1181,6 +1369,7 @@ impl GainApp {
                     scale,
                     midi_volume,
                     midi_mute,
+                    midi_add_focused,
                     ..
                 }) = self.modal.clone()
                 {
@@ -1195,8 +1384,12 @@ impl GainApp {
                             self.controller.set_group_scale(gid, scale);
                             gid
                         };
-                        self.controller
-                            .set_group_midi_bindings(gid, midi_volume, midi_mute);
+                        self.controller.set_group_midi_bindings(
+                            gid,
+                            midi_volume,
+                            midi_mute,
+                            midi_add_focused,
+                        );
                         self.midi_learn = None;
                         self.modal = None;
                         let _ = self.controller.flush_save_now();
@@ -1249,7 +1442,15 @@ impl GainApp {
                 self.arm_save_timer_if_dirty();
             }
             Message::MidiEvent => {
-                self.handle_midi_messages();
+                let task = self.handle_midi_messages();
+                if self.midi.connected_device().is_some() {
+                    self.midi
+                    .sync_feedback(self.controller.config(), self.main_window.is_some());
+                }
+                return task;
+            }
+            Message::MidiLedPulseOff { channel, note } => {
+                self.midi.pulse_note_led(channel, note, false);
             }
             Message::FlushConfigSave => {
                 self.save_timer_armed = false;
@@ -1490,6 +1691,49 @@ impl GainApp {
                             *midi_mute = None;
                         }
                     }
+                    MidiLearnTarget::GroupAddFocused => {
+                        if let Some(ModalState::GroupEditor {
+                            midi_add_focused, ..
+                        }) = &mut self.modal
+                        {
+                            *midi_add_focused = None;
+                        }
+                    }
+                    MidiLearnTarget::ActionAddFocusedStandalone => {
+                        self.controller
+                            .update_midi_actions(|a| a.add_focused_standalone = None);
+                        let _ = self.controller.flush_save_now();
+                    }
+                    MidiLearnTarget::ActionToggleFocusedMute => {
+                        self.controller
+                            .update_midi_actions(|a| a.toggle_focused_mute = None);
+                        let _ = self.controller.flush_save_now();
+                    }
+                    MidiLearnTarget::ActionToggleWindow => {
+                        self.controller
+                            .update_midi_actions(|a| a.toggle_window = None);
+                        let _ = self.controller.flush_save_now();
+                    }
+                    MidiLearnTarget::ActionMediaPlayPause => {
+                        self.controller
+                            .update_midi_actions(|a| a.media_play_pause = None);
+                        let _ = self.controller.flush_save_now();
+                    }
+                    MidiLearnTarget::ActionMediaPrev => {
+                        self.controller
+                            .update_midi_actions(|a| a.media_prev = None);
+                        let _ = self.controller.flush_save_now();
+                    }
+                    MidiLearnTarget::ActionMediaNext => {
+                        self.controller
+                            .update_midi_actions(|a| a.media_next = None);
+                        let _ = self.controller.flush_save_now();
+                    }
+                    MidiLearnTarget::ActionMediaStop => {
+                        self.controller
+                            .update_midi_actions(|a| a.media_stop = None);
+                        let _ = self.controller.flush_save_now();
+                    }
                 }
             }
             Message::ToggleMidiVolumeMode(target) => match target {
@@ -1531,7 +1775,8 @@ impl GainApp {
             }
         }
         if self.midi.connected_device().is_some() {
-            self.midi.sync_feedback(self.controller.config());
+            self.midi
+                .sync_feedback(self.controller.config(), self.main_window.is_some());
         }
         Task::none()
     }
@@ -1652,6 +1897,7 @@ impl GainApp {
         if let Some(badge) = midi_indicator_badge(
             config.midi.master_volume,
             config.midi.master_mute,
+            None,
             config.midi.enabled,
         ) {
             master_label = master_label.push(badge);
@@ -2076,6 +2322,7 @@ impl GainApp {
         if let Some(badge) = midi_indicator_badge(
             group.midi_volume,
             group.midi_mute,
+            group.midi_add_focused,
             self.controller.config().midi.enabled,
         ) {
             name_block = name_block.push(badge);
@@ -2426,6 +2673,7 @@ impl GainApp {
         let midi_badge = midi_indicator_badge(
             rule.midi_volume,
             rule.midi_mute,
+            None,
             self.controller.config().midi.enabled,
         );
         let name_text_block = tooltip(
@@ -3084,6 +3332,7 @@ impl GainApp {
                 keep_rules_on_delete,
                 midi_volume,
                 midi_mute,
+                midi_add_focused,
             } => {
                 let is_edit = editing_id.is_some();
                 let heading = if is_edit { "Edit Group" } else { "New Group" };
@@ -3157,6 +3406,7 @@ impl GainApp {
                 if self.controller.config().midi.enabled
                     || midi_volume.is_some()
                     || midi_mute.is_some()
+                    || midi_add_focused.is_some()
                 {
                     body = body
                         .push(
@@ -3171,6 +3421,12 @@ impl GainApp {
                                     *midi_volume,
                                     MidiLearnTarget::GroupMute,
                                     *midi_mute,
+                                ),
+                                self.view_midi_button_row(
+                                    "Add App",
+                                    52.0,
+                                    MidiLearnTarget::GroupAddFocused,
+                                    *midi_add_focused,
                                 ),
                             ]
                             .spacing(6),
@@ -3519,18 +3775,67 @@ impl GainApp {
                             midi_section.push(text(status).size(11).color(status_color));
                     }
 
-                    midi_section = midi_section.push(
-                        column![
-                            text("Master MIDI").size(11).color(theme::TEXT_MUTED),
-                            self.view_midi_binding_rows(
-                                MidiLearnTarget::MasterVolume,
-                                midi_cfg.master_volume,
-                                MidiLearnTarget::MasterMute,
-                                midi_cfg.master_mute,
-                            ),
-                        ]
-                        .spacing(6),
-                    );
+                    midi_section = midi_section
+                        .push(
+                            column![
+                                text("Master MIDI").size(11).color(theme::TEXT_MUTED),
+                                self.view_midi_binding_rows(
+                                    MidiLearnTarget::MasterVolume,
+                                    midi_cfg.master_volume,
+                                    MidiLearnTarget::MasterMute,
+                                    midi_cfg.master_mute,
+                                ),
+                            ]
+                            .spacing(6),
+                        )
+                        .push(
+                            column![
+                                text("MIDI Actions").size(11).color(theme::TEXT_MUTED),
+                                self.view_midi_button_row(
+                                    "Add App (Standalone)",
+                                    132.0,
+                                    MidiLearnTarget::ActionAddFocusedStandalone,
+                                    midi_cfg.actions.add_focused_standalone,
+                                ),
+                                self.view_midi_button_row(
+                                    "Mute Focused App",
+                                    132.0,
+                                    MidiLearnTarget::ActionToggleFocusedMute,
+                                    midi_cfg.actions.toggle_focused_mute,
+                                ),
+                                self.view_midi_button_row(
+                                    "Toggle Window",
+                                    132.0,
+                                    MidiLearnTarget::ActionToggleWindow,
+                                    midi_cfg.actions.toggle_window,
+                                ),
+                                self.view_midi_button_row(
+                                    "Media: Play / Pause",
+                                    132.0,
+                                    MidiLearnTarget::ActionMediaPlayPause,
+                                    midi_cfg.actions.media_play_pause,
+                                ),
+                                self.view_midi_button_row(
+                                    "Media: Prev Track",
+                                    132.0,
+                                    MidiLearnTarget::ActionMediaPrev,
+                                    midi_cfg.actions.media_prev,
+                                ),
+                                self.view_midi_button_row(
+                                    "Media: Next Track",
+                                    132.0,
+                                    MidiLearnTarget::ActionMediaNext,
+                                    midi_cfg.actions.media_next,
+                                ),
+                                self.view_midi_button_row(
+                                    "Media: Stop",
+                                    132.0,
+                                    MidiLearnTarget::ActionMediaStop,
+                                    midi_cfg.actions.media_stop,
+                                ),
+                            ]
+                            .spacing(6),
+                        );
                 }
 
                 container(
@@ -3744,7 +4049,6 @@ impl GainApp {
         mute: Option<MidiButtonBinding>,
     ) -> Element<'_, Message> {
         let learning_vol = self.midi_learn == Some(vol_target);
-        let learning_mute = self.midi_learn == Some(mute_target);
 
         let vol_label = if learning_vol {
             text("Move knob or fader...")
@@ -3808,9 +4112,22 @@ impl GainApp {
             }
         }
 
-        let mute_label = if learning_mute {
+        let mute_row = self.view_midi_button_row("Mute", 52.0, mute_target, mute);
+
+        column![vol_row, mute_row].spacing(6).into()
+    }
+
+    fn view_midi_button_row<'a>(
+        &self,
+        label: &'a str,
+        label_width: f32,
+        target: MidiLearnTarget,
+        binding: Option<MidiButtonBinding>,
+    ) -> Element<'a, Message> {
+        let learning = self.midi_learn == Some(target);
+        let value_text = if learning {
             text("Press a button...").size(11).color(theme::ACCENT)
-        } else if let Some(b) = mute {
+        } else if let Some(b) = binding {
             text(b.to_string())
                 .size(11)
                 .font(Font::MONOSPACE)
@@ -3819,53 +4136,54 @@ impl GainApp {
             text("Not bound").size(11).color(theme::TEXT_DIM)
         };
 
-        let mut mute_row = row![
-            text("Mute")
+        let mut r = row![
+            text(label)
                 .size(12)
                 .color(theme::TEXT_MUTED)
-                .width(Length::Fixed(52.0)),
-            mute_label,
+                .width(Length::Fixed(label_width)),
+            value_text,
             Space::new().width(Length::Fill),
         ]
         .spacing(6)
         .align_y(Alignment::Center);
 
-        if learning_mute {
-            mute_row = mute_row.push(
+        if learning {
+            r = r.push(
                 button(text("Cancel").size(11))
                     .padding([3, 8])
                     .style(theme::secondary_button)
                     .on_press(Message::CancelMidiLearn),
             );
         } else {
-            mute_row = mute_row.push(
+            r = r.push(
                 button(text("Learn").size(11))
                     .padding([3, 8])
                     .style(theme::secondary_button)
-                    .on_press(Message::StartMidiLearn(mute_target)),
+                    .on_press(Message::StartMidiLearn(target)),
             );
-            if mute.is_some() {
-                mute_row = mute_row.push(
+            if binding.is_some() {
+                r = r.push(
                     button(icons::close(11.0, theme::TEXT_MUTED))
                         .width(22)
                         .height(22)
                         .padding(0)
                         .style(theme::subtle_icon_button)
-                        .on_press(Message::ClearMidiBinding(mute_target)),
+                        .on_press(Message::ClearMidiBinding(target)),
                 );
             }
         }
 
-        column![vol_row, mute_row].spacing(6).into()
+        r.into()
     }
 }
 
 fn midi_indicator_badge<'a>(
     vol: Option<MidiVolumeBinding>,
     mute: Option<MidiButtonBinding>,
+    add_focused: Option<MidiButtonBinding>,
     midi_enabled: bool,
 ) -> Option<Element<'a, Message>> {
-    if vol.is_none() && mute.is_none() {
+    if vol.is_none() && mute.is_none() && add_focused.is_none() {
         return None;
     }
     let mut parts = Vec::new();
@@ -3874,6 +4192,9 @@ fn midi_indicator_badge<'a>(
     }
     if let Some(m) = mute {
         parts.push(format!("Mute: {m}"));
+    }
+    if let Some(a) = add_focused {
+        parts.push(format!("Add App: {a}"));
     }
     let tip = format!("MIDI · {}", parts.join(" · "));
     let color = if midi_enabled {

@@ -12,8 +12,8 @@ pub use matcher::{
     back_calculate_rule_volume, compute_effective_volume, rule_matches_session, wildcard_match,
 };
 pub use midi::{
-    MidiButtonBinding, MidiButtonKind, MidiSettings, MidiVolumeBinding, MidiVolumeKind,
-    MutedLedRingMode, RelativeEncoding,
+    MidiButtonBinding, MidiButtonKind, MidiGlobalActions, MidiSettings, MidiVolumeBinding,
+    MidiVolumeKind, MutedLedRingMode, RelativeEncoding,
 };
 pub use mock::{MockAudioBackend, sample_mixer_config};
 pub use model::{

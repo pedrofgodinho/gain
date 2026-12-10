@@ -189,6 +189,17 @@ impl MidiEngine {
         while self.rx.try_recv().is_ok() {}
     }
 
+    /// Sends an immediate NoteOn LED state for momentary action button flashes
+    /// without altering the persistent `last_note_sent` cache.
+    pub fn pulse_note_led(&mut self, channel: u8, note: u8, lit: bool) {
+        let ch = channel & 0x0F;
+        let n = note & 0x7F;
+        let vel = if lit { 127 } else { 0 };
+        if let Some(out) = &mut self.out_conn {
+            let _ = out.send(&[0x90 | ch, n, vel]);
+        }
+    }
+
     /// Drains all pending incoming MIDI messages received since the last call.
     pub fn drain_messages(&self) -> Vec<MidiMessage> {
         let mut out = Vec::new();
@@ -198,15 +209,22 @@ impl MidiEngine {
         out
     }
 
-    /// Syncs hardware LED rings (in MC mode) and bound mute button LEDs with the
-    /// current mixer state, sending only values that changed since the last sync.
-    pub fn sync_feedback(&mut self, config: &MixerConfig) {
+    /// Syncs hardware LED rings (in MC mode) and persistent button LEDs (mutes and
+    /// window-open indicator) with current state, sending only values that changed.
+    pub fn sync_feedback(&mut self, config: &MixerConfig, window_open: bool) {
         if self.out_conn.is_none() {
             return;
         }
 
         let mut desired_cc: HashMap<(u8, u8), u8> = HashMap::new();
         let mut desired_note: HashMap<(u8, u8), u8> = HashMap::new();
+
+        if let Some(mb) = config.midi.actions.toggle_window
+            && let MidiButtonKind::Note { note } = mb.kind
+        {
+            let vel = if window_open { 127 } else { 0 };
+            desired_note.insert((mb.channel & 0x0F, note & 0x7F), vel);
+        }
 
         let mc_mode = config.midi.mc_mode;
         let muted_ring_mode = config.midi.muted_ring_mode;
