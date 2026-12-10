@@ -1,6 +1,7 @@
 //! Event-driven MIDI input/output engine and LED feedback for GainMixer.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use gain_core::{MidiButtonKind, MidiVolumeBinding, MixerConfig, MixerItem, MutedLedRingMode};
@@ -74,6 +75,7 @@ pub struct MidiEngine {
     rx: mpsc::Receiver<MidiMessage>,
     tx: mpsc::Sender<MidiMessage>,
     notifier: Option<Arc<dyn Fn() + Send + Sync>>,
+    wake_pending: Arc<AtomicBool>,
     last_cc_sent: HashMap<(u8, u8), u8>,
     last_note_sent: HashMap<(u8, u8), u8>,
 }
@@ -88,6 +90,7 @@ impl MidiEngine {
             rx,
             tx,
             notifier,
+            wake_pending: Arc::new(AtomicBool::new(false)),
             last_cc_sent: HashMap::new(),
             last_note_sent: HashMap::new(),
         }
@@ -129,6 +132,7 @@ impl MidiEngine {
 
         let tx = self.tx.clone();
         let notifier = self.notifier.clone();
+        let wake_pending = self.wake_pending.clone();
         let in_conn = midi_in
             .connect(
                 &selected_in,
@@ -136,7 +140,9 @@ impl MidiEngine {
                 move |_stamp, bytes, _| {
                     if let Some(msg) = MidiMessage::parse(bytes) {
                         let _ = tx.send(msg);
-                        if let Some(wake) = &notifier {
+                        if !wake_pending.swap(true, Ordering::AcqRel)
+                            && let Some(wake) = &notifier
+                        {
                             wake();
                         }
                     }
@@ -186,6 +192,7 @@ impl MidiEngine {
         self.connected_device = None;
         self.last_cc_sent.clear();
         self.last_note_sent.clear();
+        self.wake_pending.store(false, Ordering::Release);
         while self.rx.try_recv().is_ok() {}
     }
 
@@ -202,6 +209,7 @@ impl MidiEngine {
 
     /// Drains all pending incoming MIDI messages received since the last call.
     pub fn drain_messages(&self) -> Vec<MidiMessage> {
+        self.wake_pending.store(false, Ordering::Release);
         let mut out = Vec::new();
         while let Ok(msg) = self.rx.try_recv() {
             out.push(msg);

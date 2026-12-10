@@ -1,6 +1,6 @@
 //! Main Iced application state, update loop, and views for `gain`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -623,6 +623,21 @@ impl GainApp {
         let rel_step = self.controller.config().midi.relative_step;
         let mut window_task: Option<Task<Message>> = None;
 
+        // Coalesce rapid volume changes (e.g. fast fader sweeps) across the drained
+        // batch so WASAPI only receives one update per target per UI frame.
+        let mut master_vol_next: Option<f32> = None;
+        let mut master_mute_toggle = false;
+        let mut group_vols: HashMap<GroupId, f32> = HashMap::new();
+        let mut group_mutes: Vec<GroupId> = Vec::new();
+        let mut group_add_focused: Vec<(GroupId, MidiButtonBinding)> = Vec::new();
+        let mut rule_vols: HashMap<RuleId, f32> = HashMap::new();
+        let mut rule_mutes: Vec<RuleId> = Vec::new();
+        let mut flashes: Vec<MidiButtonBinding> = Vec::new();
+        let mut add_standalone = false;
+        let mut toggle_focused_mute = false;
+        let mut toggle_window = false;
+        let mut media_keys: Vec<MediaKey> = Vec::new();
+
         for msg in messages {
             if let Some(target) = self.midi_learn {
                 let learned = match target {
@@ -741,113 +756,87 @@ impl GainApp {
                 continue;
             }
 
-            // Runtime MIDI control: collect actions against Master, Groups, Rules, and Global Actions.
-            let mut master_vol_next: Option<f32> = None;
-            let mut master_mute_toggle = false;
-            let mut group_vols: Vec<(GroupId, f32)> = Vec::new();
-            let mut group_mutes: Vec<GroupId> = Vec::new();
-            let mut group_add_focused: Vec<(GroupId, MidiButtonBinding)> = Vec::new();
-            let mut rule_vols: Vec<(RuleId, f32)> = Vec::new();
-            let mut rule_mutes: Vec<RuleId> = Vec::new();
-            let mut flashes: Vec<MidiButtonBinding> = Vec::new();
-            let mut add_standalone = false;
-            let mut toggle_focused_mute = false;
-            let mut toggle_window = false;
-            let mut media_keys: Vec<MediaKey> = Vec::new();
-
-            {
-                let cfg = self.controller.config();
-                if let Some(vb) = cfg.midi.master_volume
-                    && let Some(next) = apply_midi_volume(vb, msg, cfg.master_volume, rel_step)
-                {
+            let cfg = self.controller.config();
+            if let Some(vb) = cfg.midi.master_volume {
+                let cur = master_vol_next.unwrap_or(cfg.master_volume);
+                if let Some(next) = apply_midi_volume(vb, msg, cur, rel_step) {
                     master_vol_next = Some(next);
                 }
-                if let Some(mb) = cfg.midi.master_mute
-                    && matches_midi_button(mb, msg)
-                {
-                    master_mute_toggle = true;
-                }
+            }
+            if let Some(mb) = cfg.midi.master_mute
+                && matches_midi_button(mb, msg)
+            {
+                master_mute_toggle = !master_mute_toggle;
+            }
 
-                let acts = &cfg.midi.actions;
-                if let Some(mb) = acts.add_focused_standalone
-                    && matches_midi_button(mb, msg)
-                {
-                    add_standalone = true;
-                    flashes.push(mb);
-                }
-                if let Some(mb) = acts.toggle_focused_mute
-                    && matches_midi_button(mb, msg)
-                {
-                    toggle_focused_mute = true;
-                    flashes.push(mb);
-                }
-                if let Some(mb) = acts.toggle_window
-                    && matches_midi_button(mb, msg)
-                {
-                    toggle_window = true;
-                }
-                if let Some(mb) = acts.media_play_pause
-                    && matches_midi_button(mb, msg)
-                {
-                    media_keys.push(MediaKey::PlayPause);
-                    flashes.push(mb);
-                }
-                if let Some(mb) = acts.media_prev
-                    && matches_midi_button(mb, msg)
-                {
-                    media_keys.push(MediaKey::PrevTrack);
-                    flashes.push(mb);
-                }
-                if let Some(mb) = acts.media_next
-                    && matches_midi_button(mb, msg)
-                {
-                    media_keys.push(MediaKey::NextTrack);
-                    flashes.push(mb);
-                }
-                if let Some(mb) = acts.media_stop
-                    && matches_midi_button(mb, msg)
-                {
-                    media_keys.push(MediaKey::Stop);
-                    flashes.push(mb);
-                }
+            let acts = &cfg.midi.actions;
+            if let Some(mb) = acts.add_focused_standalone
+                && matches_midi_button(mb, msg)
+            {
+                add_standalone = true;
+                flashes.push(mb);
+            }
+            if let Some(mb) = acts.toggle_focused_mute
+                && matches_midi_button(mb, msg)
+            {
+                toggle_focused_mute = !toggle_focused_mute;
+                flashes.push(mb);
+            }
+            if let Some(mb) = acts.toggle_window
+                && matches_midi_button(mb, msg)
+            {
+                toggle_window = !toggle_window;
+            }
+            if let Some(mb) = acts.media_play_pause
+                && matches_midi_button(mb, msg)
+            {
+                media_keys.push(MediaKey::PlayPause);
+                flashes.push(mb);
+            }
+            if let Some(mb) = acts.media_prev
+                && matches_midi_button(mb, msg)
+            {
+                media_keys.push(MediaKey::PrevTrack);
+                flashes.push(mb);
+            }
+            if let Some(mb) = acts.media_next
+                && matches_midi_button(mb, msg)
+            {
+                media_keys.push(MediaKey::NextTrack);
+                flashes.push(mb);
+            }
+            if let Some(mb) = acts.media_stop
+                && matches_midi_button(mb, msg)
+            {
+                media_keys.push(MediaKey::Stop);
+                flashes.push(mb);
+            }
 
-                for item in &cfg.items {
-                    match item {
-                        MixerItem::Group(g) => {
-                            if let Some(vb) = g.midi_volume
-                                && let Some(next) = apply_midi_volume(vb, msg, g.volume, rel_step)
-                            {
-                                group_vols.push((g.id, next));
-                            }
-                            if let Some(mb) = g.midi_mute
-                                && matches_midi_button(mb, msg)
-                            {
-                                group_mutes.push(g.id);
-                            }
-                            if let Some(mb) = g.midi_add_focused
-                                && matches_midi_button(mb, msg)
-                            {
-                                group_add_focused.push((g.id, mb));
-                            }
-                            for r in &g.rules {
-                                if let Some(vb) = r.midi_volume
-                                    && let Some(next) =
-                                        apply_midi_volume(vb, msg, r.volume, rel_step)
-                                {
-                                    rule_vols.push((r.id, next));
-                                }
-                                if let Some(mb) = r.midi_mute
-                                    && matches_midi_button(mb, msg)
-                                {
-                                    rule_mutes.push(r.id);
-                                }
+            for item in &cfg.items {
+                match item {
+                    MixerItem::Group(g) => {
+                        if let Some(vb) = g.midi_volume {
+                            let cur = group_vols.get(&g.id).copied().unwrap_or(g.volume);
+                            if let Some(next) = apply_midi_volume(vb, msg, cur, rel_step) {
+                                group_vols.insert(g.id, next);
                             }
                         }
-                        MixerItem::Rule(r) => {
-                            if let Some(vb) = r.midi_volume
-                                && let Some(next) = apply_midi_volume(vb, msg, r.volume, rel_step)
-                            {
-                                rule_vols.push((r.id, next));
+                        if let Some(mb) = g.midi_mute
+                            && matches_midi_button(mb, msg)
+                        {
+                            group_mutes.push(g.id);
+                        }
+                        if let Some(mb) = g.midi_add_focused
+                            && matches_midi_button(mb, msg)
+                        {
+                            group_add_focused.push((g.id, mb));
+                        }
+                        for r in &g.rules {
+                            if let Some(vb) = r.midi_volume {
+                                let cur = rule_vols.get(&r.id).copied().unwrap_or(r.volume);
+                                if let Some(next) = apply_midi_volume(vb, msg, cur, rel_step) {
+                                    rule_vols.insert(r.id, next);
+                                }
                             }
                             if let Some(mb) = r.midi_mute
                                 && matches_midi_button(mb, msg)
@@ -856,75 +845,88 @@ impl GainApp {
                             }
                         }
                     }
-                }
-            }
-
-            if let Some(v) = master_vol_next {
-                self.controller.set_master_volume(v);
-            }
-            if master_mute_toggle {
-                self.controller.toggle_master_mute();
-            }
-            for (gid, v) in group_vols {
-                self.controller.set_group_volume(gid, v);
-                self.arm_save_timer_if_dirty();
-            }
-            for gid in group_mutes {
-                self.controller.toggle_group_mute(gid);
-                self.arm_save_timer_if_dirty();
-            }
-            for (rid, v) in rule_vols {
-                self.controller.set_rule_volume(rid, v);
-                self.arm_save_timer_if_dirty();
-            }
-            for rid in rule_mutes {
-                self.controller.toggle_rule_mute(rid);
-                self.arm_save_timer_if_dirty();
-            }
-
-            if (!group_add_focused.is_empty() || add_standalone || toggle_focused_mute)
-                && let Some(fg) = win_actions::foreground_app()
-            {
-                for (gid, mb) in group_add_focused {
-                    if self
-                        .controller
-                        .add_or_move_focused_app_rule(&fg.exe_name, Some(gid))
-                    {
-                        let _ = self.controller.flush_save_now();
+                    MixerItem::Rule(r) => {
+                        if let Some(vb) = r.midi_volume {
+                            let cur = rule_vols.get(&r.id).copied().unwrap_or(r.volume);
+                            if let Some(next) = apply_midi_volume(vb, msg, cur, rel_step) {
+                                rule_vols.insert(r.id, next);
+                            }
+                        }
+                        if let Some(mb) = r.midi_mute
+                            && matches_midi_button(mb, msg)
+                        {
+                            rule_mutes.push(r.id);
+                        }
                     }
-                    flashes.push(mb);
                 }
-                if add_standalone
-                    && self
-                        .controller
-                        .add_or_move_focused_app_rule(&fg.exe_name, None)
+            }
+        }
+
+        if let Some(v) = master_vol_next {
+            self.controller.set_master_volume(v);
+        }
+        if master_mute_toggle {
+            self.controller.toggle_master_mute();
+        }
+        for (gid, v) in group_vols {
+            self.controller.set_group_volume(gid, v);
+            self.arm_save_timer_if_dirty();
+        }
+        for gid in group_mutes {
+            self.controller.toggle_group_mute(gid);
+            self.arm_save_timer_if_dirty();
+        }
+        for (rid, v) in rule_vols {
+            self.controller.set_rule_volume(rid, v);
+            self.arm_save_timer_if_dirty();
+        }
+        for rid in rule_mutes {
+            self.controller.toggle_rule_mute(rid);
+            self.arm_save_timer_if_dirty();
+        }
+
+        if (!group_add_focused.is_empty() || add_standalone || toggle_focused_mute)
+            && let Some(fg) = win_actions::foreground_app()
+        {
+            for (gid, mb) in group_add_focused {
+                if self
+                    .controller
+                    .add_or_move_focused_app_rule(&fg.exe_name, Some(gid))
                 {
                     let _ = self.controller.flush_save_now();
                 }
-                if toggle_focused_mute
-                    && self
-                        .controller
-                        .toggle_focused_app_mute(fg.pid, &fg.exe_name, &fg.title)
-                {
-                    self.arm_save_timer_if_dirty();
-                }
+                flashes.push(mb);
             }
+            if add_standalone
+                && self
+                    .controller
+                    .add_or_move_focused_app_rule(&fg.exe_name, None)
+            {
+                let _ = self.controller.flush_save_now();
+            }
+            if toggle_focused_mute
+                && self
+                    .controller
+                    .toggle_focused_app_mute(fg.pid, &fg.exe_name, &fg.title)
+            {
+                self.arm_save_timer_if_dirty();
+            }
+        }
 
-            for key in media_keys {
-                win_actions::send_media_key(key);
-            }
+        for key in media_keys {
+            win_actions::send_media_key(key);
+        }
 
-            if toggle_window {
-                window_task = Some(if let Some(id) = self.main_window {
-                    self.hide_window_to_tray(id)
-                } else {
-                    self.open_or_focus_window()
-                });
-            }
+        if toggle_window {
+            window_task = Some(if let Some(id) = self.main_window {
+                self.hide_window_to_tray(id)
+            } else {
+                self.open_or_focus_window()
+            });
+        }
 
-            for mb in flashes {
-                self.trigger_midi_button_flash(mb);
-            }
+        for mb in flashes {
+            self.trigger_midi_button_flash(mb);
         }
 
         window_task.unwrap_or_else(Task::none)
