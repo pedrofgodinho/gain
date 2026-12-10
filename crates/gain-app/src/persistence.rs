@@ -234,6 +234,12 @@ mod tests {
             default_volume_scale: VolumeScale::Logarithmic,
             default_rule_volume: 0.75,
             default_group_volume: 0.85,
+            midi: gain_core::MidiSettings {
+                enabled: true,
+                device_name: Some("X-TOUCH MINI".into()),
+                mc_mode: true,
+                ..Default::default()
+            },
             items: vec![MixerItem::Group(group), MixerItem::Rule(catch_all)],
         };
 

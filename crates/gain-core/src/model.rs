@@ -6,6 +6,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::matcher::{compute_effective_volume, rule_matches_session};
+use crate::midi::{MidiButtonBinding, MidiSettings, MidiVolumeBinding};
 
 /// Stable unique identifier for a [`Rule`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -160,6 +161,10 @@ pub struct Rule {
     /// Unix timestamp (seconds) when this rule last matched a live session.
     #[serde(default)]
     pub last_seen: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_volume: Option<MidiVolumeBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_mute: Option<MidiButtonBinding>,
 }
 
 impl Rule {
@@ -179,6 +184,8 @@ impl Rule {
             scale: VolumeScale::Logarithmic,
             muted: false,
             last_seen: None,
+            midi_volume: None,
+            midi_mute: None,
         }
     }
 
@@ -252,6 +259,10 @@ pub struct Group {
     pub muted: bool,
     #[serde(default)]
     pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_volume: Option<MidiVolumeBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_mute: Option<MidiButtonBinding>,
     #[serde(default)]
     pub rules: Vec<Rule>,
 }
@@ -265,6 +276,8 @@ impl Group {
             scale: VolumeScale::Logarithmic,
             muted: false,
             collapsed: false,
+            midi_volume: None,
+            midi_mute: None,
             rules,
         }
     }
@@ -390,6 +403,8 @@ pub struct MixerConfig {
     #[serde(default = "default_volume")]
     pub default_group_volume: f32,
     #[serde(default)]
+    pub midi: MidiSettings,
+    #[serde(default)]
     pub items: Vec<MixerItem>,
 }
 
@@ -404,6 +419,7 @@ impl Default for MixerConfig {
             default_volume_scale: VolumeScale::Logarithmic,
             default_rule_volume: 1.0,
             default_group_volume: 1.0,
+            midi: MidiSettings::default(),
             items: Vec::new(),
         }
     }
