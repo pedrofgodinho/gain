@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/gain-core",
     "crates/gain-audio-win",
+    "crates/gain-midi",
     "crates/gain-app",
     "crates/gain-ui",
 ]
@@ -15,8 +16,10 @@ license = "GPL-3.0-only"
 [workspace.dependencies]
 gain-core = { path = "crates/gain-core" }
 gain-audio-win = { path = "crates/gain-audio-win" }
+gain-midi = { path = "crates/gain-midi" }
 gain-app = { path = "crates/gain-app" }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "advanced", "thread-pool", "svg"] }
+midir = "0.10"
 resvg = { version = "0.45", default-features = false }
 semver = "1"
 serde = { version = "1", features = ["derive"] }

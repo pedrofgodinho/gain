@@ -1,0 +1,9 @@
+[package]
+name = "gain-midi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+gain-core.workspace = true
+midir.workspace = true
