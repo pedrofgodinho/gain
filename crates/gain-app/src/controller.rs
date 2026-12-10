@@ -340,6 +340,78 @@ impl<B: AudioBackend> MixerController<B> {
         }
     }
 
+    pub fn set_midi_enabled(&mut self, enabled: bool) {
+        if self.config.midi.enabled != enabled {
+            self.config.midi.enabled = enabled;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_midi_device(&mut self, device: Option<String>) {
+        if self.config.midi.device_name != device {
+            self.config.midi.device_name = device;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_midi_mc_mode(&mut self, enabled: bool) {
+        if self.config.midi.mc_mode != enabled {
+            self.config.midi.mc_mode = enabled;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_midi_dim_ring_when_muted(&mut self, enabled: bool) {
+        if self.config.midi.dim_ring_when_muted != enabled {
+            self.config.midi.dim_ring_when_muted = enabled;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_master_midi_volume(&mut self, binding: Option<gain_core::MidiVolumeBinding>) {
+        if self.config.midi.master_volume != binding {
+            self.config.midi.master_volume = binding;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_master_midi_mute(&mut self, binding: Option<gain_core::MidiButtonBinding>) {
+        if self.config.midi.master_mute != binding {
+            self.config.midi.master_mute = binding;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_rule_midi_bindings(
+        &mut self,
+        rule_id: RuleId,
+        volume: Option<gain_core::MidiVolumeBinding>,
+        mute: Option<gain_core::MidiButtonBinding>,
+    ) {
+        if let Some(rule) = self.config.find_rule_mut(rule_id)
+            && (rule.midi_volume != volume || rule.midi_mute != mute)
+        {
+            rule.midi_volume = volume;
+            rule.midi_mute = mute;
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_group_midi_bindings(
+        &mut self,
+        group_id: GroupId,
+        volume: Option<gain_core::MidiVolumeBinding>,
+        mute: Option<gain_core::MidiButtonBinding>,
+    ) {
+        if let Some(group) = self.config.find_group_mut(group_id)
+            && (group.midi_volume != volume || group.midi_mute != mute)
+        {
+            group.midi_volume = volume;
+            group.midi_mute = mute;
+            self.mark_dirty();
+        }
+    }
+
     pub fn toggle_rule_scale(&mut self, rule_id: RuleId) {
         if self.config.toggle_rule_scale(rule_id).is_some() {
             self.mark_dirty();
