@@ -3968,7 +3968,9 @@ fn apply_midi_volume(
         (MidiVolumeKind::PitchBend, MidiMessage::PitchBend { channel, value })
             if channel == binding.channel =>
         {
-            Some((value as f32 / 16383.0).clamp(0.0, 1.0))
+            // Many MIDI faders (including X-Touch Mini MC mode) send 7-bit MSB in 14-bit
+            // Pitch Bend, topping out at `127 << 7 = 16256` rather than `16383`.
+            Some((value as f32 / 16256.0).clamp(0.0, 1.0))
         }
         _ => None,
     }
