@@ -1637,7 +1637,7 @@ impl GainApp {
                 .size(14)
                 .font(theme::FONT_SEMIBOLD)
                 .color(theme::TEXT),
-            text(format!("· {}", self.controller.device_name()))
+            text(self.controller.device_name())
                 .size(13)
                 .color(theme::TEXT_MUTED),
         ]
