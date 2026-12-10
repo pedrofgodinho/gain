@@ -188,6 +188,7 @@ pub enum MidiLearnTarget {
     GroupVolume,
     GroupMute,
     GroupAddFocused,
+    ActionFocusedVolume,
     ActionAddFocusedStandalone,
     ActionToggleFocusedMute,
     ActionToggleWindow,
@@ -307,6 +308,7 @@ pub enum Message {
     BackendEvent,
     MidiEvent,
     MidiLedPulseOff { channel: u8, note: u8 },
+    ForegroundAppChanged,
     FlushConfigSave,
     WindowOpened(window::Id),
     ScreenshotCaptured(window::Screenshot),
@@ -356,6 +358,7 @@ pub struct GainApp {
     midi_devices: Vec<String>,
     midi_status: Option<String>,
     midi_learn: Option<MidiLearnTarget>,
+    focused_rule_id: Option<RuleId>,
     main_window: Option<window::Id>,
     screenshot_path: Option<PathBuf>,
     ui_tx: futures_mpsc::UnboundedSender<Message>,
@@ -469,6 +472,7 @@ impl GainApp {
             midi_devices,
             midi_status: None,
             midi_learn: None,
+            focused_rule_id: None,
             main_window: None,
             screenshot_path: opts.screenshot_path,
             ui_tx,
@@ -484,8 +488,15 @@ impl GainApp {
             modal: None,
         };
 
-        if !is_screenshot && app.controller.config().midi.enabled {
-            app.reconnect_midi();
+        if !is_screenshot {
+            let fg_tx = app.ui_tx.clone();
+            win_actions::spawn_foreground_watcher(Arc::new(move || {
+                let _ = fg_tx.unbounded_send(Message::ForegroundAppChanged);
+            }));
+            app.refresh_focused_rule();
+            if app.controller.config().midi.enabled {
+                app.reconnect_midi();
+            }
         }
 
         app.arm_save_timer_if_dirty();
@@ -561,9 +572,49 @@ impl GainApp {
             self.drag_state = None;
             self.drop_target = None;
             self.modal = None;
-            self.midi.sync_feedback(self.controller.config(), false);
+            self.sync_midi_feedback();
         }
         window::close(id)
+    }
+
+    fn refresh_focused_rule(&mut self) {
+        match win_actions::foreground_state() {
+            win_actions::ForegroundState::App(fg) => {
+                self.focused_rule_id =
+                    self.controller
+                        .find_focused_rule_id(fg.pid, &fg.exe_name, &fg.title);
+            }
+            win_actions::ForegroundState::SelfWindow => {
+                if let Some(rid) = self.focused_rule_id
+                    && self.controller.config().find_rule(rid).is_none()
+                {
+                    self.focused_rule_id = None;
+                }
+            }
+            win_actions::ForegroundState::Other => {
+                self.focused_rule_id = None;
+            }
+        }
+    }
+
+    fn focused_rule_feedback(&self) -> Option<(f32, bool)> {
+        let rid = self.focused_rule_id?;
+        let (rule, gid) = self.controller.config().find_rule(rid)?;
+        let group_muted = gid
+            .and_then(|id| self.controller.config().find_group(id))
+            .is_some_and(|g| g.muted);
+        Some((rule.volume, rule.muted || group_muted))
+    }
+
+    fn sync_midi_feedback(&mut self) {
+        if self.midi.connected_device().is_some() {
+            let focused = self.focused_rule_feedback();
+            self.midi.sync_feedback(
+                self.controller.config(),
+                self.main_window.is_some(),
+                focused,
+            );
+        }
     }
 
     fn quit_app(&mut self) -> ! {
@@ -592,8 +643,7 @@ impl GainApp {
                     self.controller.set_midi_device(Some(name));
                     let _ = self.controller.flush_save_now();
                 }
-                self.midi
-                    .sync_feedback(self.controller.config(), self.main_window.is_some());
+                self.sync_midi_feedback();
             }
             Err(err) => {
                 self.midi_status = Some(err);
@@ -619,8 +669,21 @@ impl GainApp {
             return Task::none();
         }
 
+        if self.controller.config().midi.actions.focused_volume.is_some()
+            || self
+                .controller
+                .config()
+                .midi
+                .actions
+                .toggle_focused_mute
+                .is_some()
+        {
+            self.refresh_focused_rule();
+        }
+
         let mc_mode = self.controller.config().midi.mc_mode;
         let rel_step = self.controller.config().midi.relative_step;
+        let focused_rid = self.focused_rule_id;
         let mut window_task: Option<Task<Message>> = None;
 
         // Coalesce rapid volume changes (e.g. fast fader sweeps) across the drained
@@ -643,8 +706,9 @@ impl GainApp {
                 let learned = match target {
                     MidiLearnTarget::MasterVolume
                     | MidiLearnTarget::RuleVolume
-                    | MidiLearnTarget::GroupVolume => learn_volume_binding(msg, mc_mode).map(|b| {
-                        match target {
+                    | MidiLearnTarget::GroupVolume
+                    | MidiLearnTarget::ActionFocusedVolume => {
+                        learn_volume_binding(msg, mc_mode).map(|b| match target {
                             MidiLearnTarget::MasterVolume => {
                                 self.controller.set_master_midi_volume(Some(b));
                                 let _ = self.controller.flush_save_now();
@@ -663,9 +727,14 @@ impl GainApp {
                                     *midi_volume = Some(b);
                                 }
                             }
+                            MidiLearnTarget::ActionFocusedVolume => {
+                                self.controller
+                                    .update_midi_actions(|a| a.focused_volume = Some(b));
+                                let _ = self.controller.flush_save_now();
+                            }
                             _ => {}
-                        }
-                    }),
+                        })
+                    }
                     MidiLearnTarget::MasterMute
                     | MidiLearnTarget::RuleMute
                     | MidiLearnTarget::GroupMute
@@ -704,7 +773,12 @@ impl GainApp {
                                     *midi_add_focused = Some(b);
                                 }
                             }
-                            MidiLearnTarget::ActionAddFocusedStandalone => {
+                            MidiLearnTarget::ActionFocusedVolume => {
+                        self.controller
+                            .update_midi_actions(|a| a.focused_volume = None);
+                        let _ = self.controller.flush_save_now();
+                    }
+                    MidiLearnTarget::ActionAddFocusedStandalone => {
                                 self.controller.update_midi_actions(|a| {
                                     a.add_focused_standalone = Some(b);
                                 });
@@ -770,6 +844,15 @@ impl GainApp {
             }
 
             let acts = &cfg.midi.actions;
+            if let Some(vb) = acts.focused_volume
+                && let Some(rid) = focused_rid
+                && let Some((r, _)) = cfg.find_rule(rid)
+            {
+                let cur = rule_vols.get(&rid).copied().unwrap_or(r.volume);
+                if let Some(next) = apply_midi_volume(vb, msg, cur, rel_step) {
+                    rule_vols.insert(rid, next);
+                }
+            }
             if let Some(mb) = acts.add_focused_standalone
                 && matches_midi_button(mb, msg)
             {
@@ -780,7 +863,6 @@ impl GainApp {
                 && matches_midi_button(mb, msg)
             {
                 toggle_focused_mute = !toggle_focused_mute;
-                flashes.push(mb);
             }
             if let Some(mb) = acts.toggle_window
                 && matches_midi_button(mb, msg)
@@ -885,7 +967,14 @@ impl GainApp {
             self.arm_save_timer_if_dirty();
         }
 
-        if (!group_add_focused.is_empty() || add_standalone || toggle_focused_mute)
+        if toggle_focused_mute
+            && let Some(rid) = self.focused_rule_id
+        {
+            self.controller.toggle_rule_mute(rid);
+            self.arm_save_timer_if_dirty();
+        }
+
+        if (!group_add_focused.is_empty() || add_standalone)
             && let Some(fg) = win_actions::foreground_app()
         {
             for (gid, mb) in group_add_focused {
@@ -904,13 +993,7 @@ impl GainApp {
             {
                 let _ = self.controller.flush_save_now();
             }
-            if toggle_focused_mute
-                && self
-                    .controller
-                    .toggle_focused_app_mute(fg.pid, &fg.exe_name, &fg.title)
-            {
-                self.arm_save_timer_if_dirty();
-            }
+            self.refresh_focused_rule();
         }
 
         for key in media_keys {
@@ -934,12 +1017,12 @@ impl GainApp {
 
     fn open_or_focus_window(&mut self) -> Task<Message> {
         if let Some(id) = self.main_window {
-            self.midi.sync_feedback(self.controller.config(), true);
+            self.sync_midi_feedback();
             Task::batch([window::minimize(id, false), window::gain_focus(id)])
         } else {
             let (id, task) = window::open(main_window_settings());
             self.main_window = Some(id);
-            self.midi.sync_feedback(self.controller.config(), true);
+            self.sync_midi_feedback();
             task.discard()
         }
     }
@@ -1445,14 +1528,14 @@ impl GainApp {
             }
             Message::MidiEvent => {
                 let task = self.handle_midi_messages();
-                if self.midi.connected_device().is_some() {
-                    self.midi
-                    .sync_feedback(self.controller.config(), self.main_window.is_some());
-                }
+                self.sync_midi_feedback();
                 return task;
             }
             Message::MidiLedPulseOff { channel, note } => {
                 self.midi.pulse_note_led(channel, note, false);
+            }
+            Message::ForegroundAppChanged => {
+                self.refresh_focused_rule();
             }
             Message::FlushConfigSave => {
                 self.save_timer_armed = false;
@@ -1701,6 +1784,11 @@ impl GainApp {
                             *midi_add_focused = None;
                         }
                     }
+                    MidiLearnTarget::ActionFocusedVolume => {
+                        self.controller
+                            .update_midi_actions(|a| a.focused_volume = None);
+                        let _ = self.controller.flush_save_now();
+                    }
                     MidiLearnTarget::ActionAddFocusedStandalone => {
                         self.controller
                             .update_midi_actions(|a| a.add_focused_standalone = None);
@@ -1764,6 +1852,14 @@ impl GainApp {
                         b.toggle_cc_mode();
                     }
                 }
+                MidiLearnTarget::ActionFocusedVolume => {
+                    self.controller.update_midi_actions(|a| {
+                        if let Some(b) = &mut a.focused_volume {
+                            b.toggle_cc_mode();
+                        }
+                    });
+                    let _ = self.controller.flush_save_now();
+                }
                 _ => {}
             },
             Message::OpenConfigFolder => {
@@ -1776,10 +1872,7 @@ impl GainApp {
                 }
             }
         }
-        if self.midi.connected_device().is_some() {
-            self.midi
-                .sync_feedback(self.controller.config(), self.main_window.is_some());
-        }
+        self.sync_midi_feedback();
         Task::none()
     }
 
@@ -3792,18 +3885,24 @@ impl GainApp {
                         )
                         .push(
                             column![
+                                text("Focused App MIDI").size(11).color(theme::TEXT_MUTED),
+                                self.view_midi_binding_rows(
+                                    MidiLearnTarget::ActionFocusedVolume,
+                                    midi_cfg.actions.focused_volume,
+                                    MidiLearnTarget::ActionToggleFocusedMute,
+                                    midi_cfg.actions.toggle_focused_mute,
+                                ),
+                            ]
+                            .spacing(6),
+                        )
+                        .push(
+                            column![
                                 text("MIDI Actions").size(11).color(theme::TEXT_MUTED),
                                 self.view_midi_button_row(
                                     "Add App (Standalone)",
                                     132.0,
                                     MidiLearnTarget::ActionAddFocusedStandalone,
                                     midi_cfg.actions.add_focused_standalone,
-                                ),
-                                self.view_midi_button_row(
-                                    "Mute Focused App",
-                                    132.0,
-                                    MidiLearnTarget::ActionToggleFocusedMute,
-                                    midi_cfg.actions.toggle_focused_mute,
                                 ),
                                 self.view_midi_button_row(
                                     "Toggle Window",

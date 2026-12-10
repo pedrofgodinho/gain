@@ -165,9 +165,11 @@ impl fmt::Display for MidiButtonBinding {
     }
 }
 
-/// Global MIDI button actions configured in Settings.
+/// Global MIDI button and focused-app actions configured in Settings.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct MidiGlobalActions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused_volume: Option<MidiVolumeBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub add_focused_standalone: Option<MidiButtonBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

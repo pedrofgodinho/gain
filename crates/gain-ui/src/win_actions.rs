@@ -64,10 +64,21 @@ pub struct ForegroundApp {
     pub title: String,
 }
 
+/// Result of querying the currently focused desktop window.
+#[derive(Debug, Clone)]
+pub enum ForegroundState {
+    /// A regular desktop application window has focus.
+    App(ForegroundApp),
+    /// GainMixer itself currently has focus (keep previous focused-app target).
+    SelfWindow,
+    /// No window or Windows shell chrome (`explorer.exe`, taskbar, etc.).
+    Other,
+}
+
 /// Returns the executable basename and window title of the currently focused window,
-/// skipping GainMixer itself and Windows shell chrome (`explorer.exe`, etc.).
+/// distinguishing GainMixer itself and Windows shell chrome (`explorer.exe`, etc.).
 #[cfg(windows)]
-pub fn foreground_app() -> Option<ForegroundApp> {
+pub fn foreground_state() -> ForegroundState {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -81,16 +92,21 @@ pub fn foreground_app() -> Option<ForegroundApp> {
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.0.is_null() {
-            return None;
+            return ForegroundState::Other;
         }
 
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 || pid == std::process::id() {
-            return None;
+        if pid == 0 {
+            return ForegroundState::Other;
+        }
+        if pid == std::process::id() {
+            return ForegroundState::SelfWindow;
         }
 
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return ForegroundState::Other;
+        };
         let mut buf = vec![0u16; 1024];
         let mut len = buf.len() as u32;
         let ok = QueryFullProcessImageNameW(
@@ -103,7 +119,7 @@ pub fn foreground_app() -> Option<ForegroundApp> {
         let _ = CloseHandle(handle);
 
         if !ok || len == 0 {
-            return None;
+            return ForegroundState::Other;
         }
 
         let full_path = String::from_utf16_lossy(&buf[..len as usize]);
@@ -115,7 +131,7 @@ pub fn foreground_app() -> Option<ForegroundApp> {
             .to_string();
 
         if exe_name.is_empty() || is_ignored_shell_exe(&exe_name) {
-            return None;
+            return ForegroundState::Other;
         }
 
         let mut title_buf = [0u16; 256];
@@ -128,7 +144,7 @@ pub fn foreground_app() -> Option<ForegroundApp> {
             String::new()
         };
 
-        Some(ForegroundApp {
+        ForegroundState::App(ForegroundApp {
             pid,
             exe_name,
             title,
@@ -137,9 +153,73 @@ pub fn foreground_app() -> Option<ForegroundApp> {
 }
 
 #[cfg(not(windows))]
-pub fn foreground_app() -> Option<ForegroundApp> {
-    None
+pub fn foreground_state() -> ForegroundState {
+    ForegroundState::Other
 }
+
+/// Convenience helper returning `Some(ForegroundApp)` when a non-shell, non-GainMixer app has focus.
+pub fn foreground_app() -> Option<ForegroundApp> {
+    match foreground_state() {
+        ForegroundState::App(app) => Some(app),
+        _ => None,
+    }
+}
+
+/// Spawns a lightweight Win32 `EVENT_SYSTEM_FOREGROUND` hook thread (~0% idle CPU)
+/// that invokes `on_change` whenever the user switches desktop windows.
+#[cfg(windows)]
+pub fn spawn_foreground_watcher(on_change: std::sync::Arc<dyn Fn() + Send + Sync>) {
+    use std::sync::OnceLock;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, EVENT_SYSTEM_FOREGROUND, GetMessageW, MSG, TranslateMessage,
+        WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    };
+
+    static CALLBACK: OnceLock<std::sync::Arc<dyn Fn() + Send + Sync>> = OnceLock::new();
+    let _ = CALLBACK.set(on_change);
+
+    unsafe extern "system" fn hook_proc(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        _hwnd: HWND,
+        _id_object: i32,
+        _id_child: i32,
+        _event_thread: u32,
+        _event_time: u32,
+    ) {
+        if let Some(cb) = CALLBACK.get() {
+            cb();
+        }
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("gain-fg-watch".into())
+        .spawn(move || unsafe {
+            let hook = SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(hook_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            );
+            if hook.is_invalid() {
+                return;
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let _ = UnhookWinEvent(hook);
+        });
+}
+
+#[cfg(not(windows))]
+pub fn spawn_foreground_watcher(_on_change: std::sync::Arc<dyn Fn() + Send + Sync>) {}
 
 fn is_ignored_shell_exe(exe: &str) -> bool {
     matches!(

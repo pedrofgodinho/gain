@@ -219,7 +219,12 @@ impl MidiEngine {
 
     /// Syncs hardware LED rings (in MC mode) and persistent button LEDs (mutes and
     /// window-open indicator) with current state, sending only values that changed.
-    pub fn sync_feedback(&mut self, config: &MixerConfig, window_open: bool) {
+    pub fn sync_feedback(
+        &mut self,
+        config: &MixerConfig,
+        window_open: bool,
+        focused_rule: Option<(f32, bool)>,
+    ) {
         if self.out_conn.is_none() {
             return;
         }
@@ -272,6 +277,15 @@ impl MidiEngine {
             config.master_volume,
             config.master_muted,
         );
+
+        if let Some((vol, muted)) = focused_rule {
+            record_target(
+                config.midi.actions.focused_volume,
+                config.midi.actions.toggle_focused_mute,
+                vol,
+                muted,
+            );
+        }
 
         for item in &config.items {
             match item {

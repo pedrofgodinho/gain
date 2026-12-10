@@ -489,10 +489,9 @@ impl<B: AudioBackend> MixerController<B> {
         true
     }
 
-    /// Toggles mute on the rule matching the currently focused application.
-    pub fn toggle_focused_app_mute(&mut self, pid: u32, exe_name: &str, title: &str) -> bool {
-        // Prefer an active audio session matching the focused PID or exe.
-        let matched_rule_id = self
+    /// Finds the specific (non-catch-all) rule matching the currently focused application.
+    pub fn find_focused_rule_id(&self, pid: u32, exe_name: &str, title: &str) -> Option<RuleId> {
+        let matched = self
             .backend
             .sessions()
             .iter()
@@ -503,7 +502,7 @@ impl<B: AudioBackend> MixerController<B> {
                     s_base.eq_ignore_ascii_case(exe_name)
                 })
             })
-            .and_then(|s| self.report.match_by_session.get(&s.id).map(|e| e.rule_id))
+            .and_then(|s| self.report.match_by_session.get(&s.id).cloned())
             .or_else(|| {
                 let probe = AudioSession {
                     id: SessionId(0),
@@ -513,10 +512,19 @@ impl<B: AudioBackend> MixerController<B> {
                     volume: 1.0,
                     muted: false,
                 };
-                self.config.match_session(&probe).map(|e| e.rule_id)
-            });
+                self.config.match_session(&probe)
+            })?;
 
-        if let Some(rid) = matched_rule_id {
+        if matched.is_catch_all {
+            None
+        } else {
+            Some(matched.rule_id)
+        }
+    }
+
+    /// Toggles mute on the specific rule matching the currently focused application.
+    pub fn toggle_focused_app_mute(&mut self, pid: u32, exe_name: &str, title: &str) -> bool {
+        if let Some(rid) = self.find_focused_rule_id(pid, exe_name, title) {
             self.toggle_rule_mute(rid);
             true
         } else {
