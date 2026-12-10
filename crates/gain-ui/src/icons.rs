@@ -17,6 +17,7 @@ const PLUS_SVG: &[u8] = include_bytes!("../assets/icons/plus.svg");
 const SETTINGS_SVG: &[u8] = include_bytes!("../assets/icons/settings.svg");
 const SCALE_LOG_SVG: &[u8] = include_bytes!("../assets/icons/scale_log.svg");
 const SCALE_LINEAR_SVG: &[u8] = include_bytes!("../assets/icons/scale_linear.svg");
+const MIDI_FADERS_SVG: &[u8] = include_bytes!("../assets/icons/midi_faders.svg");
 
 fn tinted_svg<'a, M: 'a>(bytes: &'static [u8], size: f32, color: Color) -> Element<'a, M> {
     svg(svg::Handle::from_memory(bytes))
@@ -87,4 +88,8 @@ pub fn chevron_centered<'a, M: 'a>(collapsed: bool, size: f32, color: Color) -> 
         CHEVRON_DOWN_SVG
     };
     centered_svg(bytes, size, color)
+}
+
+pub fn midi_faders<'a, M: 'a>(size: f32, color: Color) -> Element<'a, M> {
+    tinted_svg(MIDI_FADERS_SVG, size, color)
 }

@@ -11,9 +11,11 @@ use gain_app::{ConfigStore, MixerController, default_config_path, load_or_defaul
 use gain_audio_win::WindowsAudioBackend;
 use gain_core::{
     AudioBackend, AudioCommand, AudioEvent, AudioSession, CloseBehavior, DropPosition,
-    EvaluatedRule, Group, GroupId, MatchReport, MixerItem, MockAudioBackend, Rule, RuleDropTarget,
-    RuleId, SessionId, VolumeScale, sample_mixer_config,
+    EvaluatedRule, Group, GroupId, MatchReport, MidiButtonBinding, MidiButtonKind,
+    MidiVolumeBinding, MidiVolumeKind, MixerItem, MockAudioBackend, RelativeEncoding, Rule,
+    RuleDropTarget, RuleId, SessionId, VolumeScale, sample_mixer_config,
 };
+use gain_midi::{MidiEngine, MidiMessage};
 use iced::alignment::{Horizontal, Vertical};
 use iced::futures::channel::mpsc as futures_mpsc;
 use iced::futures::{SinkExt, Stream, StreamExt};
@@ -176,6 +178,16 @@ impl fmt::Display for GroupOption {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MidiLearnTarget {
+    MasterVolume,
+    MasterMute,
+    RuleVolume,
+    RuleMute,
+    GroupVolume,
+    GroupMute,
+}
+
 #[derive(Debug, Clone)]
 pub enum ModalState {
     RuleEditor {
@@ -185,12 +197,16 @@ pub enum ModalState {
         title_contains: String,
         group_id: Option<GroupId>,
         scale: VolumeScale,
+        midi_volume: Option<MidiVolumeBinding>,
+        midi_mute: Option<MidiButtonBinding>,
     },
     GroupEditor {
         editing_id: Option<GroupId>,
         name: String,
         scale: VolumeScale,
         keep_rules_on_delete: bool,
+        midi_volume: Option<MidiVolumeBinding>,
+        midi_mute: Option<MidiButtonBinding>,
     },
     SimulateLaunch {
         exe: String,
@@ -279,6 +295,7 @@ pub enum Message {
 
     // Daemon, backend, tray, and debounced persistence events
     BackendEvent,
+    MidiEvent,
     FlushConfigSave,
     WindowOpened(window::Id),
     ScreenshotCaptured(window::Screenshot),
@@ -310,11 +327,24 @@ pub enum Message {
     SettingsMinimizeToTrayToggled(bool),
     SettingsCloseBehaviorChanged(CloseBehavior),
     SettingsCheckUpdatesToggled(bool),
+    SettingsMidiEnabledToggled(bool),
+    SettingsMidiDeviceSelected(String),
+    SettingsMidiRefreshDevices,
+    SettingsMidiMcModeToggled(bool),
+    SettingsMidiDimRingToggled(bool),
+    StartMidiLearn(MidiLearnTarget),
+    CancelMidiLearn,
+    ClearMidiBinding(MidiLearnTarget),
+    ToggleMidiVolumeMode(MidiLearnTarget),
     OpenConfigFolder,
 }
 
 pub struct GainApp {
     controller: MixerController<ActiveBackend>,
+    midi: MidiEngine,
+    midi_devices: Vec<String>,
+    midi_status: Option<String>,
+    midi_learn: Option<MidiLearnTarget>,
     main_window: Option<window::Id>,
     screenshot_path: Option<PathBuf>,
     ui_tx: futures_mpsc::UnboundedSender<Message>,
@@ -411,8 +441,23 @@ impl GainApp {
             });
         }
 
+        let midi_tx = ui_tx.clone();
+        let midi_notifier = Arc::new(move || {
+            let _ = midi_tx.unbounded_send(Message::MidiEvent);
+        });
+        let midi = MidiEngine::new(Some(midi_notifier));
+        let midi_devices = if is_screenshot {
+            Vec::new()
+        } else {
+            gain_midi::list_input_devices()
+        };
+
         let mut app = Self {
             controller,
+            midi,
+            midi_devices,
+            midi_status: None,
+            midi_learn: None,
             main_window: None,
             screenshot_path: opts.screenshot_path,
             ui_tx,
@@ -427,6 +472,10 @@ impl GainApp {
             drop_target: None,
             modal: None,
         };
+
+        if !is_screenshot && app.controller.config().midi.enabled {
+            app.reconnect_midi();
+        }
 
         app.arm_save_timer_if_dirty();
 
@@ -507,10 +556,194 @@ impl GainApp {
 
     fn quit_app(&mut self) -> ! {
         let _ = self.controller.flush_save_now();
+        self.midi.disconnect();
         // Drop tray handle first so Shell_NotifyIconW removes the taskbar icon cleanly,
         // then exit immediately so winit/iced daemon threads cannot keep the process alive.
         self._tray.take();
         std::process::exit(0);
+    }
+
+    fn reconnect_midi(&mut self) {
+        self.midi_devices = gain_midi::list_input_devices();
+        let cfg = &self.controller.config().midi;
+        if !cfg.enabled {
+            self.midi.disconnect();
+            self.midi_status = None;
+            return;
+        }
+        let pref = cfg.device_name.clone();
+        let mc_mode = cfg.mc_mode;
+        match self.midi.connect(pref.as_deref(), mc_mode) {
+            Ok(name) => {
+                self.midi_status = Some(format!("Connected: {name}"));
+                if self.controller.config().midi.device_name.is_none() {
+                    self.controller.set_midi_device(Some(name));
+                    let _ = self.controller.flush_save_now();
+                }
+                self.midi.sync_feedback(self.controller.config());
+            }
+            Err(err) => {
+                self.midi_status = Some(err);
+            }
+        }
+    }
+
+    fn handle_midi_messages(&mut self) {
+        let messages = self.midi.drain_messages();
+        if messages.is_empty() {
+            return;
+        }
+
+        let mc_mode = self.controller.config().midi.mc_mode;
+        let rel_step = self.controller.config().midi.relative_step;
+
+        for msg in messages {
+            if let Some(target) = self.midi_learn {
+                let learned = match target {
+                    MidiLearnTarget::MasterVolume
+                    | MidiLearnTarget::RuleVolume
+                    | MidiLearnTarget::GroupVolume => learn_volume_binding(msg, mc_mode).map(|b| {
+                        match target {
+                            MidiLearnTarget::MasterVolume => {
+                                self.controller.set_master_midi_volume(Some(b));
+                                let _ = self.controller.flush_save_now();
+                            }
+                            MidiLearnTarget::RuleVolume => {
+                                if let Some(ModalState::RuleEditor { midi_volume, .. }) =
+                                    &mut self.modal
+                                {
+                                    *midi_volume = Some(b);
+                                }
+                            }
+                            MidiLearnTarget::GroupVolume => {
+                                if let Some(ModalState::GroupEditor { midi_volume, .. }) =
+                                    &mut self.modal
+                                {
+                                    *midi_volume = Some(b);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }),
+                    MidiLearnTarget::MasterMute
+                    | MidiLearnTarget::RuleMute
+                    | MidiLearnTarget::GroupMute => learn_button_binding(msg).map(|b| {
+                        match target {
+                            MidiLearnTarget::MasterMute => {
+                                self.controller.set_master_midi_mute(Some(b));
+                                let _ = self.controller.flush_save_now();
+                            }
+                            MidiLearnTarget::RuleMute => {
+                                if let Some(ModalState::RuleEditor { midi_mute, .. }) =
+                                    &mut self.modal
+                                {
+                                    *midi_mute = Some(b);
+                                }
+                            }
+                            MidiLearnTarget::GroupMute => {
+                                if let Some(ModalState::GroupEditor { midi_mute, .. }) =
+                                    &mut self.modal
+                                {
+                                    *midi_mute = Some(b);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }),
+                };
+                if learned.is_some() {
+                    self.midi_learn = None;
+                }
+                continue;
+            }
+
+            // Runtime MIDI control: collect actions against Master, Groups, and Rules.
+            let mut master_vol_next: Option<f32> = None;
+            let mut master_mute_toggle = false;
+            let mut group_vols: Vec<(GroupId, f32)> = Vec::new();
+            let mut group_mutes: Vec<GroupId> = Vec::new();
+            let mut rule_vols: Vec<(RuleId, f32)> = Vec::new();
+            let mut rule_mutes: Vec<RuleId> = Vec::new();
+
+            {
+                let cfg = self.controller.config();
+                if let Some(vb) = cfg.midi.master_volume
+                    && let Some(next) = apply_midi_volume(vb, msg, cfg.master_volume, rel_step)
+                {
+                    master_vol_next = Some(next);
+                }
+                if let Some(mb) = cfg.midi.master_mute
+                    && matches_midi_button(mb, msg)
+                {
+                    master_mute_toggle = true;
+                }
+
+                for item in &cfg.items {
+                    match item {
+                        MixerItem::Group(g) => {
+                            if let Some(vb) = g.midi_volume
+                                && let Some(next) = apply_midi_volume(vb, msg, g.volume, rel_step)
+                            {
+                                group_vols.push((g.id, next));
+                            }
+                            if let Some(mb) = g.midi_mute
+                                && matches_midi_button(mb, msg)
+                            {
+                                group_mutes.push(g.id);
+                            }
+                            for r in &g.rules {
+                                if let Some(vb) = r.midi_volume
+                                    && let Some(next) =
+                                        apply_midi_volume(vb, msg, r.volume, rel_step)
+                                {
+                                    rule_vols.push((r.id, next));
+                                }
+                                if let Some(mb) = r.midi_mute
+                                    && matches_midi_button(mb, msg)
+                                {
+                                    rule_mutes.push(r.id);
+                                }
+                            }
+                        }
+                        MixerItem::Rule(r) => {
+                            if let Some(vb) = r.midi_volume
+                                && let Some(next) = apply_midi_volume(vb, msg, r.volume, rel_step)
+                            {
+                                rule_vols.push((r.id, next));
+                            }
+                            if let Some(mb) = r.midi_mute
+                                && matches_midi_button(mb, msg)
+                            {
+                                rule_mutes.push(r.id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(v) = master_vol_next {
+                self.controller.set_master_volume(v);
+            }
+            if master_mute_toggle {
+                self.controller.toggle_master_mute();
+            }
+            for (gid, v) in group_vols {
+                self.controller.set_group_volume(gid, v);
+                self.arm_save_timer_if_dirty();
+            }
+            for gid in group_mutes {
+                self.controller.toggle_group_mute(gid);
+                self.arm_save_timer_if_dirty();
+            }
+            for (rid, v) in rule_vols {
+                self.controller.set_rule_volume(rid, v);
+                self.arm_save_timer_if_dirty();
+            }
+            for rid in rule_mutes {
+                self.controller.toggle_rule_mute(rid);
+                self.arm_save_timer_if_dirty();
+            }
+        }
     }
 
     fn open_or_focus_window(&mut self) -> Task<Message> {
@@ -728,11 +961,14 @@ impl GainApp {
                 if self.drag_state.is_some() {
                     self.drag_state = None;
                     self.drop_target = None;
+                } else if self.midi_learn.is_some() {
+                    self.midi_learn = None;
                 } else if self.modal.is_some() {
                     self.modal = None;
                 }
             }
             Message::OpenNewRuleModal(group_id) => {
+                self.midi_learn = None;
                 self.modal = Some(ModalState::RuleEditor {
                     editing_id: None,
                     name: String::new(),
@@ -740,9 +976,12 @@ impl GainApp {
                     title_contains: String::new(),
                     group_id,
                     scale: self.controller.config().default_volume_scale,
+                    midi_volume: None,
+                    midi_mute: None,
                 });
             }
             Message::OpenEditRuleModal(rid) => {
+                self.midi_learn = None;
                 if let Some((rule, group_id)) = self.controller.config().find_rule(rid) {
                     self.modal = Some(ModalState::RuleEditor {
                         editing_id: Some(rule.id),
@@ -751,10 +990,13 @@ impl GainApp {
                         title_contains: rule.title_contains.clone(),
                         group_id,
                         scale: rule.scale,
+                        midi_volume: rule.midi_volume,
+                        midi_mute: rule.midi_mute,
                     });
                 }
             }
             Message::PromoteSession(sid) => {
+                self.midi_learn = None;
                 if let Some(session) = self.controller.sessions().iter().find(|s| s.id == sid) {
                     let exe_name = session
                         .exe
@@ -778,37 +1020,49 @@ impl GainApp {
                         title_contains: String::new(),
                         group_id: matched_group,
                         scale: self.controller.config().default_volume_scale,
+                        midi_volume: None,
+                        midi_mute: None,
                     });
                 }
             }
             Message::OpenNewGroupModal => {
+                self.midi_learn = None;
                 self.modal = Some(ModalState::GroupEditor {
                     editing_id: None,
                     name: String::new(),
                     scale: self.controller.config().default_volume_scale,
                     keep_rules_on_delete: true,
+                    midi_volume: None,
+                    midi_mute: None,
                 });
             }
             Message::OpenEditGroupModal(gid) => {
+                self.midi_learn = None;
                 if let Some(group) = self.controller.config().find_group(gid) {
                     self.modal = Some(ModalState::GroupEditor {
                         editing_id: Some(gid),
                         name: group.name.clone(),
                         scale: group.scale,
                         keep_rules_on_delete: true,
+                        midi_volume: group.midi_volume,
+                        midi_mute: group.midi_mute,
                     });
                 }
             }
             Message::OpenSettingsModal => {
+                self.midi_learn = None;
+                self.midi_devices = gain_midi::list_input_devices();
                 self.modal = Some(ModalState::Settings);
             }
             Message::OpenSimulateLaunchModal => {
+                self.midi_learn = None;
                 self.modal = Some(ModalState::SimulateLaunch {
                     exe: "app.exe".to_string(),
                     title: "Application".to_string(),
                 });
             }
             Message::CloseModal => {
+                self.midi_learn = None;
                 self.modal = None;
             }
             Message::RuleNameChanged(v) => {
@@ -844,6 +1098,8 @@ impl GainApp {
                     title_contains,
                     group_id,
                     scale,
+                    midi_volume,
+                    midi_mute,
                 }) = self.modal.clone()
                 {
                     let trimmed_name = name.trim();
@@ -880,7 +1136,10 @@ impl GainApp {
                         .with_scale(scale)
                     };
                     rule.volume = rule.volume.clamp(0.0, 1.0);
+                    rule.midi_volume = midi_volume;
+                    rule.midi_mute = midi_mute;
                     self.controller.upsert_rule(rule, group_id);
+                    self.midi_learn = None;
                     self.modal = None;
                     let _ = self.controller.flush_save_now();
                 }
@@ -920,18 +1179,25 @@ impl GainApp {
                     editing_id,
                     name,
                     scale,
+                    midi_volume,
+                    midi_mute,
                     ..
                 }) = self.modal.clone()
                 {
                     let trimmed = name.trim();
                     if !trimmed.is_empty() {
-                        if let Some(gid) = editing_id {
+                        let gid = if let Some(gid) = editing_id {
                             self.controller.rename_group(gid, trimmed);
                             self.controller.set_group_scale(gid, scale);
+                            gid
                         } else {
                             let gid = self.controller.add_group(trimmed);
                             self.controller.set_group_scale(gid, scale);
-                        }
+                            gid
+                        };
+                        self.controller
+                            .set_group_midi_bindings(gid, midi_volume, midi_mute);
+                        self.midi_learn = None;
                         self.modal = None;
                         let _ = self.controller.flush_save_now();
                     }
@@ -981,6 +1247,9 @@ impl GainApp {
             Message::BackendEvent => {
                 self.controller.process_events();
                 self.arm_save_timer_if_dirty();
+            }
+            Message::MidiEvent => {
+                self.handle_midi_messages();
             }
             Message::FlushConfigSave => {
                 self.save_timer_armed = false;
@@ -1150,6 +1419,107 @@ impl GainApp {
                 self.controller.set_check_updates_on_startup(enabled);
                 let _ = self.controller.flush_save_now();
             }
+            Message::SettingsMidiEnabledToggled(enabled) => {
+                self.controller.set_midi_enabled(enabled);
+                let _ = self.controller.flush_save_now();
+                self.reconnect_midi();
+            }
+            Message::SettingsMidiDeviceSelected(name) => {
+                self.controller.set_midi_device(Some(name));
+                let _ = self.controller.flush_save_now();
+                if self.controller.config().midi.enabled {
+                    self.reconnect_midi();
+                }
+            }
+            Message::SettingsMidiRefreshDevices => {
+                self.midi_devices = gain_midi::list_input_devices();
+                if self.controller.config().midi.enabled {
+                    self.reconnect_midi();
+                }
+            }
+            Message::SettingsMidiMcModeToggled(enabled) => {
+                self.controller.set_midi_mc_mode(enabled);
+                let _ = self.controller.flush_save_now();
+                if self.controller.config().midi.enabled {
+                    self.reconnect_midi();
+                }
+            }
+            Message::SettingsMidiDimRingToggled(enabled) => {
+                self.controller.set_midi_dim_ring_when_muted(enabled);
+                let _ = self.controller.flush_save_now();
+            }
+            Message::StartMidiLearn(target) => {
+                if self.controller.config().midi.enabled && self.midi.connected_device().is_none() {
+                    self.reconnect_midi();
+                }
+                self.midi_learn = Some(target);
+            }
+            Message::CancelMidiLearn => {
+                self.midi_learn = None;
+            }
+            Message::ClearMidiBinding(target) => {
+                if self.midi_learn == Some(target) {
+                    self.midi_learn = None;
+                }
+                match target {
+                    MidiLearnTarget::MasterVolume => {
+                        self.controller.set_master_midi_volume(None);
+                        let _ = self.controller.flush_save_now();
+                    }
+                    MidiLearnTarget::MasterMute => {
+                        self.controller.set_master_midi_mute(None);
+                        let _ = self.controller.flush_save_now();
+                    }
+                    MidiLearnTarget::RuleVolume => {
+                        if let Some(ModalState::RuleEditor { midi_volume, .. }) = &mut self.modal {
+                            *midi_volume = None;
+                        }
+                    }
+                    MidiLearnTarget::RuleMute => {
+                        if let Some(ModalState::RuleEditor { midi_mute, .. }) = &mut self.modal {
+                            *midi_mute = None;
+                        }
+                    }
+                    MidiLearnTarget::GroupVolume => {
+                        if let Some(ModalState::GroupEditor { midi_volume, .. }) = &mut self.modal {
+                            *midi_volume = None;
+                        }
+                    }
+                    MidiLearnTarget::GroupMute => {
+                        if let Some(ModalState::GroupEditor { midi_mute, .. }) = &mut self.modal {
+                            *midi_mute = None;
+                        }
+                    }
+                }
+            }
+            Message::ToggleMidiVolumeMode(target) => match target {
+                MidiLearnTarget::MasterVolume => {
+                    if let Some(mut b) = self.controller.config().midi.master_volume {
+                        b.toggle_cc_mode();
+                        self.controller.set_master_midi_volume(Some(b));
+                        let _ = self.controller.flush_save_now();
+                    }
+                }
+                MidiLearnTarget::RuleVolume => {
+                    if let Some(ModalState::RuleEditor {
+                        midi_volume: Some(b),
+                        ..
+                    }) = &mut self.modal
+                    {
+                        b.toggle_cc_mode();
+                    }
+                }
+                MidiLearnTarget::GroupVolume => {
+                    if let Some(ModalState::GroupEditor {
+                        midi_volume: Some(b),
+                        ..
+                    }) = &mut self.modal
+                    {
+                        b.toggle_cc_mode();
+                    }
+                }
+                _ => {}
+            },
             Message::OpenConfigFolder => {
                 let config_path = default_config_path();
                 if let Some(dir) = config_path.parent() {
@@ -1159,6 +1529,9 @@ impl GainApp {
                     }
                 }
             }
+        }
+        if self.midi.connected_device().is_some() {
+            self.midi.sync_feedback(self.controller.config());
         }
         Task::none()
     }
@@ -1259,6 +1632,31 @@ impl GainApp {
             format!("{}%", config.master_percent())
         };
 
+        let master_text = row![
+            text("Master")
+                .size(14)
+                .font(theme::FONT_SEMIBOLD)
+                .color(theme::TEXT),
+            text(format!("· {}", self.controller.device_name()))
+                .size(13)
+                .color(theme::TEXT_MUTED),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center)
+        .width(Length::Fill)
+        .clip(true);
+        let mut master_label = row![master_text]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fixed(221.0));
+        if let Some(badge) = midi_indicator_badge(
+            config.midi.master_volume,
+            config.midi.master_mute,
+            config.midi.enabled,
+        ) {
+            master_label = master_label.push(badge);
+        }
+
         let master_row = container(
             row![
                 button(icons::volume(config.master_muted, 14.0, master_icon_color))
@@ -1267,19 +1665,7 @@ impl GainApp {
                     .padding(0)
                     .style(theme::mute_icon_button(config.master_muted))
                     .on_press(Message::ToggleMasterMute),
-                row![
-                    text("Master")
-                        .size(14)
-                        .font(theme::FONT_SEMIBOLD)
-                        .color(theme::TEXT),
-                    text(format!("· {}", self.controller.device_name()))
-                        .size(13)
-                        .color(theme::TEXT_MUTED),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center)
-                .width(Length::Fixed(221.0))
-                .clip(true),
+                master_label,
                 dual_slider(
                     config.master_volume,
                     None,
@@ -1672,7 +2058,7 @@ impl GainApp {
         .spacing(0)
         .align_y(Alignment::Center);
 
-        let name_block = row![
+        let group_text = row![
             text(&group.name)
                 .size(14)
                 .font(theme::FONT_SEMIBOLD)
@@ -1681,8 +2067,19 @@ impl GainApp {
         ]
         .spacing(6)
         .align_y(Alignment::Center)
-        .width(Length::Fixed(165.0))
+        .width(Length::Fill)
         .clip(true);
+        let mut name_block = row![group_text]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fixed(165.0));
+        if let Some(badge) = midi_indicator_badge(
+            group.midi_volume,
+            group.midi_mute,
+            self.controller.config().midi.enabled,
+        ) {
+            name_block = name_block.push(badge);
+        }
 
         let vol_label = if group.muted {
             "Muted".to_string()
@@ -2026,27 +2423,37 @@ impl GainApp {
         };
 
         let name_width = if in_group { 165.0 } else { 194.0 };
-        let name_inner = row![
-            status_dot,
-            text(format!("#{}", eval.priority))
-                .size(12)
-                .font(Font::MONOSPACE)
-                .color(theme::TEXT_DIM),
-            text(&rule.name).size(13).color(name_color),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center)
-        .width(Length::Fixed(name_width))
-        .clip(true);
-
-        // Hover tooltip displaying matcher criteria (exe / title)
-        let name_with_tooltip = tooltip(
-            name_inner,
+        let midi_badge = midi_indicator_badge(
+            rule.midi_volume,
+            rule.midi_mute,
+            self.controller.config().midi.enabled,
+        );
+        let name_text_block = tooltip(
+            row![
+                status_dot,
+                text(format!("#{}", eval.priority))
+                    .size(12)
+                    .font(Font::MONOSPACE)
+                    .color(theme::TEXT_DIM),
+                text(&rule.name).size(13).color(name_color),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fill)
+            .clip(true),
             container(text(rule.matcher_summary()).size(11).font(Font::MONOSPACE))
                 .padding([4, 8])
                 .style(theme::tooltip_box),
             tooltip::Position::Top,
         );
+        let mut name_row = row![name_text_block]
+            .spacing(6)
+            .align_y(Alignment::Center)
+            .width(Length::Fixed(name_width));
+        if let Some(badge) = midi_badge {
+            name_row = name_row.push(badge);
+        }
+        let name_with_tooltip: Element<'a, Message> = name_row.into();
 
         let effective_opt = if show_eff {
             Some(if eval.effective.muted {
@@ -2506,6 +2913,8 @@ impl GainApp {
                 title_contains,
                 group_id,
                 scale,
+                midi_volume,
+                midi_mute,
             } => {
                 let is_edit = editing_id.is_some();
                 let heading = if is_edit { "Edit Rule" } else { "New Rule" };
@@ -2551,101 +2960,130 @@ impl GainApp {
                             .on_press(Message::SaveRule),
                     );
 
-                container(
+                let mut body = column![
+                    row![
+                        text(heading)
+                            .size(16)
+                            .font(theme::FONT_SEMIBOLD)
+                            .color(theme::TEXT),
+                        Space::new().width(Length::Fill),
+                        button(icons::close(13.0, theme::TEXT_MUTED))
+                            .width(24)
+                            .height(24)
+                            .padding(0)
+                            .style(theme::subtle_icon_button)
+                            .on_press(Message::CloseModal),
+                    ]
+                    .align_y(Alignment::Center),
                     column![
-                        row![
-                            text(heading)
-                                .size(16)
-                                .font(theme::FONT_SEMIBOLD)
-                                .color(theme::TEXT),
-                            Space::new().width(Length::Fill),
-                            button(icons::close(13.0, theme::TEXT_MUTED))
-                                .width(24)
-                                .height(24)
-                                .padding(0)
-                                .style(theme::subtle_icon_button)
-                                .on_press(Message::CloseModal),
-                        ]
-                        .align_y(Alignment::Center),
+                        text("Rule Name").size(11).color(theme::TEXT_MUTED),
+                        text_input("Rule name", name)
+                            .size(12)
+                            .padding([7, 10])
+                            .style(theme::input_style)
+                            .on_input(Message::RuleNameChanged)
+                            .on_submit(Message::SaveRule),
+                    ]
+                    .spacing(4),
+                    row![
                         column![
-                            text("Rule Name").size(11).color(theme::TEXT_MUTED),
-                            text_input("Rule name", name)
+                            text("Executable (blank = any)").size(11).color(theme::TEXT_MUTED),
+                            text_input("app.exe or *path*", exe_pattern)
+                                .size(12)
+                                .font(Font::MONOSPACE)
+                                .padding([7, 10])
+                                .style(theme::input_style)
+                                .on_input(Message::RuleExeChanged)
+                                .on_submit(Message::SaveRule),
+                        ]
+                        .spacing(4)
+                        .width(Length::Fill),
+                        column![
+                            text("Window Title (contains)").size(11).color(theme::TEXT_MUTED),
+                            text_input("Optional title text", title_contains)
                                 .size(12)
                                 .padding([7, 10])
                                 .style(theme::input_style)
-                                .on_input(Message::RuleNameChanged)
+                                .on_input(Message::RuleTitleChanged)
                                 .on_submit(Message::SaveRule),
                         ]
-                        .spacing(4),
-                        row![
-                            column![
-                                text("Executable (blank = any)").size(11).color(theme::TEXT_MUTED),
-                                text_input("app.exe or *path*", exe_pattern)
-                                    .size(12)
-                                    .font(Font::MONOSPACE)
-                                    .padding([7, 10])
-                                    .style(theme::input_style)
-                                    .on_input(Message::RuleExeChanged)
-                                    .on_submit(Message::SaveRule),
-                            ]
-                            .spacing(4)
-                            .width(Length::Fill),
-                            column![
-                                text("Window Title (contains)").size(11).color(theme::TEXT_MUTED),
-                                text_input("Optional title text", title_contains)
-                                    .size(12)
-                                    .padding([7, 10])
-                                    .style(theme::input_style)
-                                    .on_input(Message::RuleTitleChanged)
-                                    .on_submit(Message::SaveRule),
-                            ]
-                            .spacing(4)
-                            .width(Length::Fill),
-                        ]
-                        .spacing(10),
-                        column![
-                            text("Group").size(11).color(theme::TEXT_MUTED),
-                            pick_list(options, Some(selected), Message::RuleGroupSelected)
-                                .text_size(12)
-                                .padding([7, 10])
-                                .style(theme::pick_list_style)
-                                .width(Length::Fill),
-                        ]
-                        .spacing(4),
-                        column![
-                            text("Volume Scale").size(11).color(theme::TEXT_MUTED),
-                            container(
-                                row![
-                                    button(text("Logarithmic").size(12))
-                                        .padding([5, 10])
-                                        .style(theme::tab_button(*scale == VolumeScale::Logarithmic))
-                                        .on_press(Message::RuleScaleSelected(VolumeScale::Logarithmic)),
-                                    button(text("Linear").size(12))
-                                        .padding([5, 10])
-                                        .style(theme::tab_button(*scale == VolumeScale::Linear))
-                                        .on_press(Message::RuleScaleSelected(VolumeScale::Linear)),
-                                ]
-                                .spacing(2),
-                            )
-                            .padding(3)
-                            .style(theme::segmented_bar),
-                        ]
-                        .spacing(4),
-                        container(Space::new().height(1).width(Length::Fill)).style(theme::divider),
-                        footer,
+                        .spacing(4)
+                        .width(Length::Fill),
                     ]
-                    .spacing(12),
-                )
-                .padding(16)
-                .width(Length::Fixed(430.0))
-                .style(theme::modal_card)
-                .into()
+                    .spacing(10),
+                    column![
+                        text("Group").size(11).color(theme::TEXT_MUTED),
+                        pick_list(options, Some(selected), Message::RuleGroupSelected)
+                            .text_size(12)
+                            .padding([7, 10])
+                            .style(theme::pick_list_style)
+                            .width(Length::Fill),
+                    ]
+                    .spacing(4),
+                    column![
+                        text("Volume Scale").size(11).color(theme::TEXT_MUTED),
+                        container(
+                            row![
+                                button(text("Logarithmic").size(12))
+                                    .padding([5, 10])
+                                    .style(theme::tab_button(*scale == VolumeScale::Logarithmic))
+                                    .on_press(Message::RuleScaleSelected(VolumeScale::Logarithmic)),
+                                button(text("Linear").size(12))
+                                    .padding([5, 10])
+                                    .style(theme::tab_button(*scale == VolumeScale::Linear))
+                                    .on_press(Message::RuleScaleSelected(VolumeScale::Linear)),
+                            ]
+                            .spacing(2),
+                        )
+                        .padding(3)
+                        .style(theme::segmented_bar),
+                    ]
+                    .spacing(4),
+                ]
+                .spacing(12);
+
+                if self.controller.config().midi.enabled
+                    || midi_volume.is_some()
+                    || midi_mute.is_some()
+                {
+                    body = body
+                        .push(
+                            container(Space::new().height(1).width(Length::Fill))
+                                .style(theme::divider),
+                        )
+                        .push(
+                            column![
+                                text("MIDI Control").size(11).color(theme::TEXT_MUTED),
+                                self.view_midi_binding_rows(
+                                    MidiLearnTarget::RuleVolume,
+                                    *midi_volume,
+                                    MidiLearnTarget::RuleMute,
+                                    *midi_mute,
+                                ),
+                            ]
+                            .spacing(6),
+                        );
+                }
+
+                body = body
+                    .push(
+                        container(Space::new().height(1).width(Length::Fill)).style(theme::divider),
+                    )
+                    .push(footer);
+
+                container(body)
+                    .padding(16)
+                    .width(Length::Fixed(430.0))
+                    .style(theme::modal_card)
+                    .into()
             }
             ModalState::GroupEditor {
                 editing_id,
                 name,
                 scale,
                 keep_rules_on_delete,
+                midi_volume,
+                midi_mute,
             } => {
                 let is_edit = editing_id.is_some();
                 let heading = if is_edit { "Edit Group" } else { "New Group" };
@@ -2716,6 +3154,29 @@ impl GainApp {
                     );
                 }
 
+                if self.controller.config().midi.enabled
+                    || midi_volume.is_some()
+                    || midi_mute.is_some()
+                {
+                    body = body
+                        .push(
+                            container(Space::new().height(1).width(Length::Fill))
+                                .style(theme::divider),
+                        )
+                        .push(
+                            column![
+                                text("MIDI Control").size(11).color(theme::TEXT_MUTED),
+                                self.view_midi_binding_rows(
+                                    MidiLearnTarget::GroupVolume,
+                                    *midi_volume,
+                                    MidiLearnTarget::GroupMute,
+                                    *midi_mute,
+                                ),
+                            ]
+                            .spacing(6),
+                        );
+                }
+
                 let mut footer = Row::new().spacing(8).align_y(Alignment::Center);
                 if is_edit {
                     footer = footer.push(
@@ -2749,7 +3210,7 @@ impl GainApp {
 
                 container(body)
                     .padding(16)
-                    .width(Length::Fixed(360.0))
+                    .width(Length::Fixed(390.0))
                     .style(theme::modal_card)
                     .into()
             }
@@ -2944,6 +3405,98 @@ impl GainApp {
                 let minimize_to_tray = cfg.minimize_to_tray;
                 let close_behavior = cfg.close_behavior;
                 let check_updates = cfg.check_updates_on_startup;
+                let midi_cfg = cfg.midi.clone();
+
+                let mut midi_section = column![
+                    row![
+                        checkbox(midi_cfg.enabled)
+                            .label("Enable MIDI controller")
+                            .size(15)
+                            .text_size(12)
+                            .on_toggle(Message::SettingsMidiEnabledToggled),
+                        Space::new().width(Length::Fill),
+                        button(text("Refresh").size(11))
+                            .padding([4, 9])
+                            .style(theme::secondary_button)
+                            .on_press(Message::SettingsMidiRefreshDevices),
+                    ]
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(8);
+
+                if midi_cfg.enabled {
+                    let device_options = self.midi_devices.clone();
+                    let selected_device = midi_cfg.device_name.clone().filter(|d| {
+                        device_options.iter().any(|opt| opt == d)
+                    });
+                    let placeholder = if device_options.is_empty() {
+                        "No MIDI devices found"
+                    } else {
+                        "Select MIDI device..."
+                    };
+
+                    midi_section = midi_section
+                        .push(
+                            row![
+                                text("Device")
+                                    .size(12)
+                                    .color(theme::TEXT_MUTED)
+                                    .width(Length::Fixed(64.0)),
+                                pick_list(
+                                    device_options,
+                                    selected_device,
+                                    Message::SettingsMidiDeviceSelected,
+                                )
+                                .placeholder(placeholder)
+                                .text_size(12)
+                                .padding([5, 9])
+                                .style(theme::pick_list_style)
+                                .width(Length::Fill),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
+                        )
+                        .push(
+                            checkbox(midi_cfg.mc_mode)
+                                .label("Mackie Control (MC) mode & LED rings")
+                                .size(15)
+                                .text_size(12)
+                                .on_toggle(Message::SettingsMidiMcModeToggled),
+                        );
+
+                    if midi_cfg.mc_mode {
+                        midi_section = midi_section.push(
+                            checkbox(midi_cfg.dim_ring_when_muted)
+                                .label("Dim LED ring when muted")
+                                .size(15)
+                                .text_size(12)
+                                .on_toggle(Message::SettingsMidiDimRingToggled),
+                        );
+                    }
+
+                    if let Some(status) = &self.midi_status {
+                        let status_color = if self.midi.connected_device().is_some() {
+                            theme::SUCCESS
+                        } else {
+                            theme::TEXT_MUTED
+                        };
+                        midi_section =
+                            midi_section.push(text(status).size(11).color(status_color));
+                    }
+
+                    midi_section = midi_section.push(
+                        column![
+                            text("Master MIDI").size(11).color(theme::TEXT_MUTED),
+                            self.view_midi_binding_rows(
+                                MidiLearnTarget::MasterVolume,
+                                midi_cfg.master_volume,
+                                MidiLearnTarget::MasterMute,
+                                midi_cfg.master_mute,
+                            ),
+                        ]
+                        .spacing(6),
+                    );
+                }
 
                 container(
                     column![
@@ -3110,6 +3663,9 @@ impl GainApp {
                         .spacing(10),
                         container(Space::new().height(1).width(Length::Fill))
                             .style(theme::divider),
+                        midi_section,
+                        container(Space::new().height(1).width(Length::Fill))
+                            .style(theme::divider),
                         row![
                             text(format!("GainMixer v{}", env!("CARGO_PKG_VERSION")))
                                 .size(11)
@@ -3125,19 +3681,283 @@ impl GainApp {
                     .spacing(12),
                 )
                 .padding(16)
-                .width(Length::Fixed(410.0))
+                .width(Length::Fixed(420.0))
                 .style(theme::modal_card)
                 .into()
             }
         };
 
-        container(dialog)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Horizontal::Center)
-            .align_y(Vertical::Center)
-            .style(theme::modal_backdrop)
-            .into()
+        container(scrollable(
+            container(dialog)
+                .width(Length::Fill)
+                .padding([16, 0])
+                .align_x(Horizontal::Center),
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
+        .style(theme::modal_backdrop)
+        .into()
+    }
+
+    fn view_midi_binding_rows(
+        &self,
+        vol_target: MidiLearnTarget,
+        vol: Option<MidiVolumeBinding>,
+        mute_target: MidiLearnTarget,
+        mute: Option<MidiButtonBinding>,
+    ) -> Element<'_, Message> {
+        let learning_vol = self.midi_learn == Some(vol_target);
+        let learning_mute = self.midi_learn == Some(mute_target);
+
+        let vol_label = if learning_vol {
+            text("Move knob or fader...")
+                .size(11)
+                .color(theme::ACCENT)
+        } else if let Some(b) = vol {
+            text(b.to_string())
+                .size(11)
+                .font(Font::MONOSPACE)
+                .color(theme::TEXT)
+        } else {
+            text("Not bound").size(11).color(theme::TEXT_DIM)
+        };
+
+        let mut vol_row = row![
+            text("Volume")
+                .size(12)
+                .color(theme::TEXT_MUTED)
+                .width(Length::Fixed(52.0)),
+            vol_label,
+            Space::new().width(Length::Fill),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if !learning_vol
+            && let Some(b) = vol
+            && b.is_cc()
+        {
+            vol_row = vol_row.push(
+                button(text(if b.is_relative() { "Rel" } else { "Abs" }).size(11))
+                    .padding([3, 7])
+                    .style(theme::secondary_button)
+                    .on_press(Message::ToggleMidiVolumeMode(vol_target)),
+            );
+        }
+
+        if learning_vol {
+            vol_row = vol_row.push(
+                button(text("Cancel").size(11))
+                    .padding([3, 8])
+                    .style(theme::secondary_button)
+                    .on_press(Message::CancelMidiLearn),
+            );
+        } else {
+            vol_row = vol_row.push(
+                button(text("Learn").size(11))
+                    .padding([3, 8])
+                    .style(theme::secondary_button)
+                    .on_press(Message::StartMidiLearn(vol_target)),
+            );
+            if vol.is_some() {
+                vol_row = vol_row.push(
+                    button(icons::close(11.0, theme::TEXT_MUTED))
+                        .width(22)
+                        .height(22)
+                        .padding(0)
+                        .style(theme::subtle_icon_button)
+                        .on_press(Message::ClearMidiBinding(vol_target)),
+                );
+            }
+        }
+
+        let mute_label = if learning_mute {
+            text("Press a button...").size(11).color(theme::ACCENT)
+        } else if let Some(b) = mute {
+            text(b.to_string())
+                .size(11)
+                .font(Font::MONOSPACE)
+                .color(theme::TEXT)
+        } else {
+            text("Not bound").size(11).color(theme::TEXT_DIM)
+        };
+
+        let mut mute_row = row![
+            text("Mute")
+                .size(12)
+                .color(theme::TEXT_MUTED)
+                .width(Length::Fixed(52.0)),
+            mute_label,
+            Space::new().width(Length::Fill),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center);
+
+        if learning_mute {
+            mute_row = mute_row.push(
+                button(text("Cancel").size(11))
+                    .padding([3, 8])
+                    .style(theme::secondary_button)
+                    .on_press(Message::CancelMidiLearn),
+            );
+        } else {
+            mute_row = mute_row.push(
+                button(text("Learn").size(11))
+                    .padding([3, 8])
+                    .style(theme::secondary_button)
+                    .on_press(Message::StartMidiLearn(mute_target)),
+            );
+            if mute.is_some() {
+                mute_row = mute_row.push(
+                    button(icons::close(11.0, theme::TEXT_MUTED))
+                        .width(22)
+                        .height(22)
+                        .padding(0)
+                        .style(theme::subtle_icon_button)
+                        .on_press(Message::ClearMidiBinding(mute_target)),
+                );
+            }
+        }
+
+        column![vol_row, mute_row].spacing(6).into()
+    }
+}
+
+fn midi_indicator_badge<'a>(
+    vol: Option<MidiVolumeBinding>,
+    mute: Option<MidiButtonBinding>,
+    midi_enabled: bool,
+) -> Option<Element<'a, Message>> {
+    if vol.is_none() && mute.is_none() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if let Some(v) = vol {
+        parts.push(format!("Vol: {v}"));
+    }
+    if let Some(m) = mute {
+        parts.push(format!("Mute: {m}"));
+    }
+    let tip = format!("MIDI · {}", parts.join(" · "));
+    let color = if midi_enabled {
+        theme::ACCENT
+    } else {
+        theme::TEXT_DIM
+    };
+    let badge = container(icons::midi_faders(14.0, color))
+        .padding([0, 2])
+        .align_y(Vertical::Center);
+
+    Some(
+        tooltip(
+            badge,
+            container(text(tip).size(11))
+                .padding([4, 8])
+                .style(theme::tooltip_box),
+            tooltip::Position::Top,
+        )
+        .into(),
+    )
+}
+
+fn learn_volume_binding(msg: MidiMessage, mc_mode: bool) -> Option<MidiVolumeBinding> {
+    match msg {
+        MidiMessage::PitchBend { channel, .. } => Some(MidiVolumeBinding {
+            channel,
+            kind: MidiVolumeKind::PitchBend,
+        }),
+        MidiMessage::ControlChange { channel, cc, value } => {
+            let is_mcu_encoder = mc_mode && channel == 0 && (16..=23).contains(&cc);
+            let looks_sign_bit = mc_mode && ((1..=10).contains(&value) || (65..=74).contains(&value));
+            let kind = if is_mcu_encoder || looks_sign_bit {
+                MidiVolumeKind::RelativeCc {
+                    cc,
+                    encoding: RelativeEncoding::SignBit,
+                }
+            } else {
+                MidiVolumeKind::AbsoluteCc { cc }
+            };
+            Some(MidiVolumeBinding { channel, kind })
+        }
+        _ => None,
+    }
+}
+
+fn learn_button_binding(msg: MidiMessage) -> Option<MidiButtonBinding> {
+    match msg {
+        MidiMessage::NoteOn {
+            channel,
+            note,
+            velocity,
+        } if velocity > 0 => Some(MidiButtonBinding {
+            channel,
+            kind: MidiButtonKind::Note { note },
+        }),
+        MidiMessage::ControlChange { channel, cc, value } if value > 0 => Some(MidiButtonBinding {
+            channel,
+            kind: MidiButtonKind::Cc { cc },
+        }),
+        _ => None,
+    }
+}
+
+fn apply_midi_volume(
+    binding: MidiVolumeBinding,
+    msg: MidiMessage,
+    current: f32,
+    relative_step: f32,
+) -> Option<f32> {
+    match (binding.kind, msg) {
+        (MidiVolumeKind::AbsoluteCc { cc }, MidiMessage::ControlChange { channel, cc: m_cc, value })
+            if channel == binding.channel && m_cc == cc =>
+        {
+            Some((value as f32 / 127.0).clamp(0.0, 1.0))
+        }
+        (
+            MidiVolumeKind::RelativeCc { cc, encoding },
+            MidiMessage::ControlChange {
+                channel,
+                cc: m_cc,
+                value,
+            },
+        ) if channel == binding.channel && m_cc == cc => {
+            let delta = encoding.decode_delta(value);
+            if delta == 0 {
+                None
+            } else {
+                Some((current + delta as f32 * relative_step).clamp(0.0, 1.0))
+            }
+        }
+        (MidiVolumeKind::PitchBend, MidiMessage::PitchBend { channel, value })
+            if channel == binding.channel =>
+        {
+            Some((value as f32 / 16383.0).clamp(0.0, 1.0))
+        }
+        _ => None,
+    }
+}
+
+fn matches_midi_button(binding: MidiButtonBinding, msg: MidiMessage) -> bool {
+    match (binding.kind, msg) {
+        (
+            MidiButtonKind::Note { note },
+            MidiMessage::NoteOn {
+                channel,
+                note: m_note,
+                velocity,
+            },
+        ) => channel == binding.channel && m_note == note && velocity > 0,
+        (
+            MidiButtonKind::Cc { cc },
+            MidiMessage::ControlChange {
+                channel,
+                cc: m_cc,
+                value,
+            },
+        ) => channel == binding.channel && m_cc == cc && value > 0,
+        _ => false,
     }
 }
 
