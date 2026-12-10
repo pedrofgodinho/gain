@@ -12,8 +12,8 @@ use gain_audio_win::WindowsAudioBackend;
 use gain_core::{
     AudioBackend, AudioCommand, AudioEvent, AudioSession, CloseBehavior, DropPosition,
     EvaluatedRule, Group, GroupId, MatchReport, MidiButtonBinding, MidiButtonKind,
-    MidiVolumeBinding, MidiVolumeKind, MixerItem, MockAudioBackend, RelativeEncoding, Rule,
-    RuleDropTarget, RuleId, SessionId, VolumeScale, sample_mixer_config,
+    MidiVolumeBinding, MidiVolumeKind, MixerItem, MockAudioBackend, MutedLedRingMode,
+    RelativeEncoding, Rule, RuleDropTarget, RuleId, SessionId, VolumeScale, sample_mixer_config,
 };
 use gain_midi::{MidiEngine, MidiMessage};
 use iced::alignment::{Horizontal, Vertical};
@@ -331,7 +331,7 @@ pub enum Message {
     SettingsMidiDeviceSelected(String),
     SettingsMidiRefreshDevices,
     SettingsMidiMcModeToggled(bool),
-    SettingsMidiDimRingToggled(bool),
+    SettingsMidiMutedRingModeChanged(MutedLedRingMode),
     StartMidiLearn(MidiLearnTarget),
     CancelMidiLearn,
     ClearMidiBinding(MidiLearnTarget),
@@ -1444,8 +1444,8 @@ impl GainApp {
                     self.reconnect_midi();
                 }
             }
-            Message::SettingsMidiDimRingToggled(enabled) => {
-                self.controller.set_midi_dim_ring_when_muted(enabled);
+            Message::SettingsMidiMutedRingModeChanged(mode) => {
+                self.controller.set_midi_muted_ring_mode(mode);
                 let _ = self.controller.flush_save_now();
             }
             Message::StartMidiLearn(target) => {
@@ -3465,12 +3465,47 @@ impl GainApp {
                         );
 
                     if midi_cfg.mc_mode {
+                        let ring_mode = midi_cfg.muted_ring_mode;
                         midi_section = midi_section.push(
-                            checkbox(midi_cfg.dim_ring_when_muted)
-                                .label("Dim LED ring when muted")
-                                .size(15)
-                                .text_size(12)
-                                .on_toggle(Message::SettingsMidiDimRingToggled),
+                            row![
+                                text("Muted LED Ring")
+                                    .size(12)
+                                    .color(theme::TEXT_MUTED),
+                                Space::new().width(Length::Fill),
+                                container(
+                                    row![
+                                        button(text("Single Dot").size(12))
+                                            .padding([5, 9])
+                                            .style(theme::tab_button(
+                                                ring_mode == MutedLedRingMode::SingleDot
+                                            ))
+                                            .on_press(Message::SettingsMidiMutedRingModeChanged(
+                                                MutedLedRingMode::SingleDot
+                                            )),
+                                        button(text("Off").size(12))
+                                            .padding([5, 9])
+                                            .style(theme::tab_button(
+                                                ring_mode == MutedLedRingMode::Off
+                                            ))
+                                            .on_press(Message::SettingsMidiMutedRingModeChanged(
+                                                MutedLedRingMode::Off
+                                            )),
+                                        button(text("Keep Bar").size(12))
+                                            .padding([5, 9])
+                                            .style(theme::tab_button(
+                                                ring_mode == MutedLedRingMode::KeepBar
+                                            ))
+                                            .on_press(Message::SettingsMidiMutedRingModeChanged(
+                                                MutedLedRingMode::KeepBar
+                                            )),
+                                    ]
+                                    .spacing(2),
+                                )
+                                .padding(3)
+                                .style(theme::segmented_bar),
+                            ]
+                            .spacing(8)
+                            .align_y(Alignment::Center),
                         );
                     }
 

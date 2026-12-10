@@ -361,9 +361,9 @@ impl<B: AudioBackend> MixerController<B> {
         }
     }
 
-    pub fn set_midi_dim_ring_when_muted(&mut self, enabled: bool) {
-        if self.config.midi.dim_ring_when_muted != enabled {
-            self.config.midi.dim_ring_when_muted = enabled;
+    pub fn set_midi_muted_ring_mode(&mut self, mode: gain_core::MutedLedRingMode) {
+        if self.config.midi.muted_ring_mode != mode {
+            self.config.midi.muted_ring_mode = mode;
             self.mark_dirty();
         }
     }

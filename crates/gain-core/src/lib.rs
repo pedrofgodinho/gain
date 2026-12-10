@@ -13,7 +13,7 @@ pub use matcher::{
 };
 pub use midi::{
     MidiButtonBinding, MidiButtonKind, MidiSettings, MidiVolumeBinding, MidiVolumeKind,
-    RelativeEncoding,
+    MutedLedRingMode, RelativeEncoding,
 };
 pub use mock::{MockAudioBackend, sample_mixer_config};
 pub use model::{

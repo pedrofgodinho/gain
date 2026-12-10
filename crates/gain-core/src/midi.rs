@@ -4,12 +4,21 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-fn default_true() -> bool {
-    true
-}
-
 fn default_relative_step() -> f32 {
     0.02
+}
+
+/// How a Mackie Control encoder LED ring displays a muted target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MutedLedRingMode {
+    /// Show a single LED dot at the saved volume position (`1..=11`).
+    #[default]
+    SingleDot,
+    /// Turn the LED ring completely off (`0`).
+    Off,
+    /// Keep showing the full volume bar (`33..=43`).
+    KeepBar,
 }
 
 /// Relative delta encoding used by endless rotary MIDI encoders.
@@ -167,9 +176,9 @@ pub struct MidiSettings {
     /// on connect and drives MCU LED rings (`CC 48..=55`).
     #[serde(default)]
     pub mc_mode: bool,
-    /// When `mc_mode` is active, turn bound encoder LED rings off when the target is muted.
-    #[serde(default = "default_true")]
-    pub dim_ring_when_muted: bool,
+    /// How MCU encoder LED rings display a muted target.
+    #[serde(default)]
+    pub muted_ring_mode: MutedLedRingMode,
     /// Volume change per relative encoder detent (`0.02` = 2%).
     #[serde(default = "default_relative_step")]
     pub relative_step: f32,
@@ -185,7 +194,7 @@ impl Default for MidiSettings {
             enabled: false,
             device_name: None,
             mc_mode: false,
-            dim_ring_when_muted: true,
+            muted_ring_mode: MutedLedRingMode::SingleDot,
             relative_step: default_relative_step(),
             master_volume: None,
             master_mute: None,

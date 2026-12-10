@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
 
-use gain_core::{MidiButtonKind, MidiVolumeBinding, MixerConfig, MixerItem};
+use gain_core::{MidiButtonKind, MidiVolumeBinding, MixerConfig, MixerItem, MutedLedRingMode};
 use midir::{Ignore, MidiInput, MidiInputConnection, MidiOutput, MidiOutputConnection};
 
 /// Parsed incoming MIDI message relevant to mixer control.
@@ -209,7 +209,7 @@ impl MidiEngine {
         let mut desired_note: HashMap<(u8, u8), u8> = HashMap::new();
 
         let mc_mode = config.midi.mc_mode;
-        let dim_muted = config.midi.dim_ring_when_muted;
+        let muted_ring_mode = config.midi.muted_ring_mode;
 
         let mut record_target =
             |vol_binding: Option<MidiVolumeBinding>,
@@ -220,10 +220,15 @@ impl MidiEngine {
                     && let Some(vb) = vol_binding
                     && let Some(ring_cc) = vb.mcu_led_ring_cc()
                 {
-                    let ring_val = if (muted && dim_muted) || volume <= 0.005 {
-                        0
+                    let pos = (1 + (volume.clamp(0.0, 1.0) * 10.0).round() as u8).clamp(1, 11);
+                    let ring_val = if muted {
+                        match muted_ring_mode {
+                            MutedLedRingMode::SingleDot => pos,
+                            MutedLedRingMode::Off => 0,
+                            MutedLedRingMode::KeepBar => 32 + pos,
+                        }
                     } else {
-                        (33 + (volume.clamp(0.0, 1.0) * 10.0).round() as u8).clamp(33, 43)
+                        32 + pos
                     };
                     desired_cc.insert((0, ring_cc), ring_val);
                 }
