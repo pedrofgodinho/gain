@@ -1001,11 +1001,18 @@ impl GainApp {
         }
 
         if toggle_window {
-            window_task = Some(if let Some(id) = self.main_window {
-                self.hide_window_to_tray(id)
-            } else {
-                self.open_or_focus_window()
-            });
+            window_task = Some(
+                if let Some(id) = self.main_window
+                    && matches!(
+                        win_actions::foreground_state(),
+                        win_actions::ForegroundState::SelfWindow
+                    )
+                {
+                    self.hide_window_to_tray(id)
+                } else {
+                    self.open_or_focus_window()
+                },
+            );
         }
 
         for mb in flashes {
