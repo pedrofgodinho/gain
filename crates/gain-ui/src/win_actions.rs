@@ -152,7 +152,28 @@ pub fn foreground_state() -> ForegroundState {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn foreground_state() -> ForegroundState {
+    let Some(app) = gain_audio_mac::frontmost_app() else {
+        return ForegroundState::Other;
+    };
+    if app.pid == std::process::id() {
+        return ForegroundState::SelfWindow;
+    }
+
+    let exe_name = app.exe_path.rsplit('/').next().unwrap_or_default();
+    if exe_name.is_empty() || is_ignored_shell_exe(exe_name) {
+        return ForegroundState::Other;
+    }
+
+    ForegroundState::App(ForegroundApp {
+        pid: app.pid,
+        exe_name: exe_name.to_string(),
+        title: app.title,
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn foreground_state() -> ForegroundState {
     ForegroundState::Other
 }
@@ -218,9 +239,15 @@ pub fn spawn_foreground_watcher(on_change: std::sync::Arc<dyn Fn() + Send + Sync
         });
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn spawn_foreground_watcher(on_change: std::sync::Arc<dyn Fn() + Send + Sync>) {
+    gain_audio_mac::watch_frontmost_app(on_change);
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn spawn_foreground_watcher(_on_change: std::sync::Arc<dyn Fn() + Send + Sync>) {}
 
+#[cfg(windows)]
 fn is_ignored_shell_exe(exe: &str) -> bool {
     matches!(
         exe.to_ascii_lowercase().as_str(),
@@ -231,4 +258,9 @@ fn is_ignored_shell_exe(exe: &str) -> bool {
             | "searchhost.exe"
             | "lockapp.exe"
     )
+}
+
+#[cfg(target_os = "macos")]
+fn is_ignored_shell_exe(exe: &str) -> bool {
+    matches!(exe, "Finder" | "Dock" | "loginwindow")
 }
